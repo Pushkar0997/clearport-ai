@@ -42,9 +42,12 @@ logger = logging.getLogger("clearport-ai")
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_INDEX = BASE_DIR / "frontend" / "index.html"
+FRONTEND_ASSETS_DIR = BASE_DIR / "frontend" / "assets"
 SAMPLE_DATA_DIR = BASE_DIR / "sample_data"
 READ_CHUNK_BYTES = 1024 * 1024  # 1 MB bounded streaming chunk
 SAMPLE_REFERENCE_AUDIT_DATE = date(2026, 12, 18)
+
+ALLOWED_STATIC_ASSETS = {"port-terminal.jpg": "image/jpeg"}
 
 SAMPLE_PDF_FILES = [
     "01_Letter_of_Credit.pdf",
@@ -120,6 +123,18 @@ async def serve_frontend() -> FileResponse:
     if not FRONTEND_INDEX.exists():
         raise HTTPException(status_code=500, detail="Frontend index.html is missing.")
     return FileResponse(FRONTEND_INDEX, media_type="text/html")
+
+
+@app.get("/assets/{asset_name}", include_in_schema=False)
+async def serve_frontend_asset(asset_name: str) -> FileResponse:
+    """Serve allowlisted static visual assets for the Maritime Port UI."""
+    media_type = ALLOWED_STATIC_ASSETS.get(asset_name)
+    if not media_type:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+    asset_path = FRONTEND_ASSETS_DIR / asset_name
+    if not asset_path.exists():
+        raise HTTPException(status_code=404, detail="Asset file missing on disk.")
+    return FileResponse(asset_path, media_type=media_type)
 
 
 @app.get("/health")

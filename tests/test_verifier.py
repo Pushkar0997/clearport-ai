@@ -258,6 +258,12 @@ def test_fastapi_health_and_sample_packet_endpoints() -> None:
     live_unconfigured = client.get("/api/sample-packet?live_gemini=true")
     assert live_unconfigured.status_code == 503
 
+    # Maritime hero artwork asset endpoint must serve 200 OK and reject unknown names
+    hero_asset = client.get("/assets/port-terminal.jpg")
+    assert hero_asset.status_code == 200
+    assert hero_asset.headers["content-type"].startswith("image/jpeg")
+    assert client.get("/assets/unknown.png").status_code == 404
+
 
 def test_claused_bill_of_lading_and_tight_presentation_window_and_named_place() -> None:
     clean = get_sample_clean_bundle()

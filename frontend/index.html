@@ -3,37 +3,48 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ClearPort AI — Export LC &amp; Indian Customs Pre-Audit Workbench</title>
+  <meta name="theme-color" content="#071426" />
+  <title>ClearPort AI — Maritime Export LC &amp; Indian Customs Pre-Audit Workbench</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230F294A'/%3E%3Cpath d='M16 5v18M10 10h12M8 18c0 5 3.6 8 8 8s8-3 8-8' fill='none' stroke='%23C46D1B' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E"
+  />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@700;800&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@1,9..144,600&family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
     rel="stylesheet"
   />
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
+      future: {
+        hoverOnlyWhenSupported: true,
+      },
       theme: {
         extend: {
           colors: {
+            harbor: "#071426",
             navy: {
               DEFAULT: "#0F294A",
               hover: "#193D6B",
-              soft: "#EAF0F7",
+              soft: "#E9EFF6",
             },
-            amberbrand: {
+            brass: {
               DEFAULT: "#C46D1B",
               text: "#9A4D08",
               hover: "#844106",
               soft: "#FEF5E7",
             },
-            paper: "#F6F5F0",
-            ledger: "#D8DFE8",
+            paper: "#F6F4EE",
+            ledger: "#D5DDE7",
           },
           fontFamily: {
             display: ['"Plus Jakarta Sans"', "system-ui", "sans-serif"],
+            serifaccent: ['"Fraunces"', "Georgia", "serif"],
             sans: ['"IBM Plex Sans"', "system-ui", "sans-serif"],
-            mono: ['"IBM Plex Mono"', "ui-monospace", "monospace"],
+            mono: ['"JetBrains Mono"', "ui-monospace", "monospace"],
           },
         },
       },
@@ -41,63 +52,103 @@
   </script>
   <style>
     :root {
-      --ground: #F6F5F0;
-      --surface: #FFFFFF;
-      --surface-subtle: #EEF1F5;
+      color-scheme: light;
+      --harbor: #071426;
       --navy: #0F294A;
       --navy-hover: #193D6B;
-      --amber: #C46D1B;
-      --ink: #111827;
-      --ink-muted: #4B5563;
-      --border: #D8DFE8;
-      --danger: #B91C1C;
-      --danger-bg: #FEF2F2;
-      --warn: #B45309;
-      --warn-bg: #FFFBEB;
-      --ok: #15803D;
-      --ok-bg: #F0FDF4;
+      --brass: #C46D1B;
+      --brass-text: #9A4D08;
+      --ground: #F6F4EE;
+      --surface: #FFFFFF;
+      --surface-subtle: #EDF1F6;
+      --ink: #0F172A;
+      --ink-muted: #475569;
+      --border: #D5DDE7;
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
     }
 
     html {
       background-color: var(--ground);
       color: var(--ink);
       font-family: "IBM Plex Sans", system-ui, sans-serif;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      -webkit-text-size-adjust: 100%;
     }
 
     body {
       background-color: var(--ground);
-      background-image: radial-gradient(#CBD5E1 0.65px, transparent 0.65px);
-      background-size: 20px 20px;
+      background-image:
+        linear-gradient(to right, rgba(15, 41, 74, 0.035) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(15, 41, 74, 0.035) 1px, transparent 1px);
+      background-size: 32px 32px;
       overflow-x: clip;
+    }
+
+    ::selection {
+      background-color: #C46D1B;
+      color: #FFFFFF;
     }
 
     .tabular-nums {
       font-variant-numeric: tabular-nums;
     }
 
-    /* Accessible keyboard focus ring */
+    .display-h1 {
+      letter-spacing: -0.03em;
+    }
+
     :where(button, a, input, summary, [tabindex]):focus-visible {
-      outline: 2px solid var(--amber);
+      outline: 2px solid var(--brass);
       outline-offset: 2px;
     }
 
-    /* Tactile button press without transition: all */
+    /* Tactile interactions — compositor & color properties only, never transition: all */
     .btn-tactile {
-      transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
-        background-color 150ms ease-out,
-        border-color 150ms ease-out,
-        color 150ms ease-out;
+      touch-action: manipulation;
+      transition:
+        transform 140ms var(--ease-out),
+        background-color 140ms ease,
+        border-color 140ms ease,
+        color 140ms ease;
     }
     .btn-tactile:active:not(:disabled) {
       transform: scale(0.97);
     }
+    .btn-tactile:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    /* Harbor Hero backdrop with architectural port photo + directional scrim */
+    .harbor-hero {
+      position: relative;
+      background-color: var(--harbor);
+      background-image:
+        linear-gradient(100deg, rgba(7, 20, 38, 0.96) 0%, rgba(11, 31, 58, 0.89) 50%, rgba(7, 20, 38, 0.68) 100%),
+        url("/assets/port-terminal.jpg");
+      background-size: cover;
+      background-position: center 48%;
+    }
+
+    .harbor-blueprint-overlay {
+      pointer-events: none;
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+      background-size: 40px 40px;
+    }
 
     /* Dropzone tactile highlight */
     .dropzone {
-      transition: border-color 160ms ease-out, background-color 160ms ease-out, transform 160ms ease-out;
+      transition:
+        border-color 160ms var(--ease-out),
+        background-color 160ms var(--ease-out),
+        transform 160ms var(--ease-out);
     }
     .dropzone.is-dragover {
-      border-color: var(--amber);
+      border-color: var(--brass);
       background-color: #FEF5E7;
       transform: scale(1.005);
     }
@@ -124,15 +175,15 @@
       background: transparent;
     }
     progress.pipeline-progress::-webkit-progress-value {
-      background: var(--amber);
+      background: var(--brass);
       border-radius: 999px;
-      transition: inline-size 260ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: inline-size 260ms var(--ease-out);
       animation: var(--progress-bar-animation, none);
     }
     progress.pipeline-progress::-moz-progress-bar {
-      background: var(--amber);
+      background: var(--brass);
       border-radius: 999px;
-      transition: inline-size 260ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: inline-size 260ms var(--ease-out);
       animation: var(--progress-bar-animation, none);
     }
     progress.pipeline-progress:indeterminate {
@@ -147,14 +198,14 @@
       to { translate: 100cqi; }
     }
 
-    /* Gentle compositor-only card entrance opted in under no-preference */
+    /* Subtle entrance opted in under no-preference */
     .card-enter {
       opacity: 1;
       transform: translateY(0);
     }
     @media (prefers-reduced-motion: no-preference) {
       .card-enter {
-        animation: fadeSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        animation: fadeSlideUp 200ms var(--ease-out) both;
       }
     }
     @keyframes fadeSlideUp {
@@ -168,55 +219,72 @@
       }
     }
 
-    /* Risk gauge arc transition */
+    /* SVG risk arc + sea corridor vessel route progression (<= 300ms) */
     .gauge-arc {
-      transition: stroke-dashoffset 420ms cubic-bezier(0.22, 1, 0.36, 1), stroke 240ms ease-out;
+      transition: stroke-dashoffset 280ms var(--ease-out), stroke 200ms ease;
+    }
+    .corridor-route-fill {
+      transition: stroke-dashoffset 280ms var(--ease-out), stroke 200ms ease;
+    }
+    .vessel-marker {
+      transition: transform 280ms var(--ease-out);
     }
 
-    /* Crisp fast view-transition for tab switching without sluggish overlap */
+    /* Crisp fast View Transitions for tab switches */
     ::view-transition-old(root),
     ::view-transition-new(root) {
-      animation-duration: 140ms;
-      animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+      animation-duration: 120ms;
+      animation-timing-function: var(--ease-out);
     }
 
-    /* Clean subtle tablist scroll on mobile */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+
     .tablist-scroll {
       scrollbar-width: none;
     }
     .tablist-scroll::-webkit-scrollbar {
       display: none;
     }
-
-    /* Custom subtle scrollbar for JSON inspector */
     .code-scroll {
       scrollbar-width: thin;
-      scrollbar-color: #94A3B8 #0F172A;
+      scrollbar-color: #64748B #071426;
     }
   </style>
 </head>
-<body class="min-h-screen antialiased text-gray-900">
-  <!-- Single-tier Top Header (60px height) -->
-  <header class="sticky top-0 z-30 bg-navy text-white border-b-2 border-amberbrand">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+<body class="min-h-screen text-slate-900">
+  <!-- Single-tier Sticky Maritime Header (60px) -->
+  <header class="sticky top-0 z-40 bg-harbor/95 backdrop-blur-sm text-white border-b border-white/15">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
       <div class="flex items-center gap-3 min-w-0">
+        <!-- Custom Maritime Container-Crane / Anchor SVG Mark -->
         <div
-          class="w-9 h-9 rounded-md bg-amberbrand flex items-center justify-center shrink-0 font-display font-extrabold text-white text-sm tracking-tight"
+          class="w-9 h-9 rounded-md bg-brass flex items-center justify-center shrink-0 border border-amber-300/30"
           aria-hidden="true"
         >
-          CP
+          <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v15m0-12h6m-12 0h6m-5 9a5 5 0 0010 0" />
+            <circle cx="12" cy="4.5" r="1.5" fill="currentColor" stroke="none" />
+          </svg>
         </div>
         <div class="min-w-0">
-          <div class="flex items-center gap-2">
-            <span class="font-display font-extrabold text-base sm:text-lg tracking-tight leading-none">
+          <div class="flex items-center gap-2.5">
+            <span class="font-display font-extrabold text-base sm:text-lg tracking-tight leading-none text-white" translate="no">
               ClearPort AI
             </span>
-            <span class="hidden sm:inline-block text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded bg-white/10 text-amber-200 border border-white/15">
+            <span class="hidden sm:inline-flex items-center text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded bg-white/10 text-amber-200 border border-white/15">
               UCP 600 · ICEGATE
             </span>
           </div>
-          <p class="text-xs text-slate-300 truncate mt-0.5">
-            Zero-Integration Export LC &amp; Indian Customs Pre-Audit Workbench
+          <p class="text-[11px] sm:text-xs text-slate-300 mt-0.5">
+            <span class="sm:hidden">UCP 600 &amp; ICEGATE Pre-Audit</span>
+            <span class="hidden sm:inline">Export LC &amp; Indian Customs Pre-Audit Desk</span>
           </p>
         </div>
       </div>
@@ -224,16 +292,16 @@
       <div class="flex items-center gap-2 sm:gap-3 shrink-0">
         <div
           id="health-pill"
-          class="hidden md:flex items-center gap-2 text-xs font-mono px-2.5 py-1.5 rounded bg-white/10 border border-white/15 text-slate-200"
+          class="hidden md:flex items-center gap-2 text-xs font-mono px-2.5 py-1.5 rounded bg-white/10 border border-white/15 text-slate-100"
         >
           <span id="health-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
-          <span id="health-text">Checking engine...</span>
+          <span id="health-text">Checking engine…</span>
         </div>
         <a
           href="/docs"
           target="_blank"
           rel="noopener"
-          class="btn-tactile min-h-[44px] inline-flex items-center px-3 py-2 rounded-md text-xs font-medium bg-white/10 hover:bg-white/20 text-white border border-white/15"
+          class="btn-tactile min-h-[44px] inline-flex items-center px-3.5 py-2 rounded-md text-xs font-medium bg-white/10 hover:bg-white/20 text-white border border-white/20"
         >
           OpenAPI Docs
         </a>
@@ -241,57 +309,204 @@
     </div>
   </header>
 
-  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-    <!-- Top Workbench Row: Asymmetric 5 / 7 Split -->
-    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      <!-- Left Column (5 cols): Intake & Instant Demo Controls -->
-      <div class="lg:col-span-5 bg-white border border-ledger rounded-lg p-5 space-y-4">
-        <div class="space-y-1">
-          <h1 class="font-display font-extrabold text-xl sm:text-2xl text-navy tracking-tight leading-tight">
-            Catch UCP 600 &amp; RoDTEP traps before the bank rejects your LC
-          </h1>
-          <p class="text-sm text-gray-600 leading-relaxed max-w-[60ch]">
-            Layer 1 extracts scanned trade PDFs via Gemini 4. Layer 2 runs deterministic Python
-            verification across dates, weights, specs, ITC-HS codes, and RoDTEP declarations.
-          </p>
+  <!-- Maritime Terminal Hero Command Strip -->
+  <section class="harbor-hero text-white border-b-2 border-brass relative overflow-hidden">
+    <div class="harbor-blueprint-overlay absolute inset-0" aria-hidden="true"></div>
+
+    <div class="relative max-w-7xl mx-auto px-4 sm:px-6 py-7 sm:py-9 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
+      <!-- Left: Editorial Maritime Typography + Direct Actions -->
+      <div class="lg:col-span-7 space-y-4">
+        <div class="inline-flex flex-wrap items-center gap-2 text-[11px] font-mono text-amber-200 bg-harbor/75 border border-amber-400/30 rounded px-2.5 py-1">
+          <span class="uppercase tracking-wider font-semibold">INNSA 18°56'N</span>
+          <span aria-hidden="true">→</span>
+          <span class="uppercase tracking-wider font-semibold">NLRTM 51°55'N</span>
+          <span class="text-slate-400 hidden sm:inline">|</span>
+          <span class="text-slate-200 hidden sm:inline">Zero-Integration Trade Finance Compliance</span>
         </div>
 
-        <!-- Drag & Drop Zone -->
-        <div
+        <h1 class="display-h1 font-display font-extrabold text-3xl sm:text-4xl lg:text-[42px] leading-[1.08] text-white max-w-2xl">
+          Stop UCP 600 rejections
+          <span class="font-serifaccent italic font-semibold text-amber-300">before cargo leaves port.</span>
+        </h1>
+
+        <p class="text-sm sm:text-base text-slate-200 leading-relaxed max-w-[58ch]">
+          Gemini 4 parses messy Letters of Credit, Invoices, Packing Lists, and Bills of Lading into strict JSON; deterministic Python verifies banking cutoffs, weights, specs, ITC-HS codes, and RoDTEP claims.
+        </p>
+
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
+          <button
+            id="load-sample-btn"
+            type="button"
+            class="btn-tactile min-h-[48px] px-5 py-2.5 rounded-md bg-brass-text hover:bg-brass-hover text-white font-semibold text-sm border border-amber-400/40 inline-flex items-center justify-center gap-2"
+          >
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5-2a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <span>Audit Pune Export Packet (4 PDFs)</span>
+          </button>
+
+          <button
+            id="load-clean-btn"
+            type="button"
+            class="btn-tactile min-h-[48px] px-4 py-2.5 rounded-md bg-white/10 hover:bg-white/20 text-white border border-white/25 font-medium text-sm inline-flex items-center justify-center"
+          >
+            Compare Clean Packet (0 Traps)
+          </button>
+        </div>
+      </div>
+
+      <!-- Right: Live Sea-Corridor Berth Manifest SVG (Reacts to Audit & What-If Simulator) -->
+      <div class="lg:col-span-5">
+        <div class="rounded-lg bg-harbor/90 border border-white/20 p-4 sm:p-5 space-y-3.5">
+          <div class="flex items-center justify-between gap-2 border-b border-white/15 pb-2.5">
+            <div>
+              <p class="font-mono text-[11px] uppercase tracking-wider text-slate-300">
+                Sea Corridor &amp; Berth Clearance
+              </p>
+              <p id="corridor-title" class="font-display font-bold text-sm text-white mt-0.5">
+                Chakan MIDC → Nhava Sheva → Rotterdam
+              </p>
+            </div>
+            <span
+              id="corridor-stamp"
+              class="font-mono text-[11px] font-semibold px-2.5 py-1 rounded border border-amber-300/40 bg-amber-500/15 text-amber-200 whitespace-nowrap"
+            >
+              STANDBY
+            </span>
+          </div>
+
+          <!-- Interactive Vector Maritime Route Diagram -->
+          <div class="rounded-md bg-slate-950/75 border border-white/10 p-3">
+            <svg
+              viewBox="0 0 420 110"
+              class="w-full h-auto block"
+              role="img"
+              aria-label="Maritime trade corridor progress from Pune Chakan MIDC through Nhava Sheva Port to Rotterdam"
+            >
+              <!-- Subtle sea grid lines -->
+              <line x1="0" y1="56" x2="420" y2="56" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 4" />
+              <line x1="145" y1="12" x2="145" y2="96" stroke="rgba(255,255,255,0.06)" />
+              <line x1="275" y1="12" x2="275" y2="96" stroke="rgba(255,255,255,0.06)" />
+
+              <!-- Base sea lane track -->
+              <path
+                d="M 38 56 C 95 56, 105 38, 152 38 C 215 38, 225 68, 282 68 C 325 68, 345 48, 382 48"
+                fill="none"
+                stroke="rgba(255,255,255,0.2)"
+                stroke-width="2.5"
+                stroke-dasharray="5 5"
+              />
+
+              <!-- Active route progress path (dash length ~372) -->
+              <path
+                id="corridor-route-fill"
+                class="corridor-route-fill"
+                d="M 38 56 C 95 56, 105 38, 152 38 C 215 38, 225 68, 282 68 C 325 68, 345 48, 382 48"
+                fill="none"
+                stroke="#F59E0B"
+                stroke-width="3"
+                stroke-linecap="round"
+                stroke-dasharray="372"
+                stroke-dashoffset="260"
+              />
+
+              <!-- Port Waypoints -->
+              <g>
+                <circle cx="38" cy="56" r="5" fill="#0F294A" stroke="#F59E0B" stroke-width="2" />
+                <text x="38" y="80" text-anchor="middle" fill="#E2E8F0" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600">CHAKAN</text>
+                <text x="38" y="92" text-anchor="middle" fill="#94A3B8" font-family="JetBrains Mono, monospace" font-size="8">Factory</text>
+              </g>
+              <g>
+                <circle id="innsa-node" cx="152" cy="38" r="6" fill="#0F294A" stroke="#F59E0B" stroke-width="2.2" />
+                <text x="152" y="21" text-anchor="middle" fill="#FDE68A" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">INNSA</text>
+                <text x="152" y="57" text-anchor="middle" fill="#CBD5E1" font-family="JetBrains Mono, monospace" font-size="8">Nhava Sheva</text>
+              </g>
+              <g>
+                <circle cx="282" cy="68" r="4.5" fill="#0F294A" stroke="#94A3B8" stroke-width="1.8" />
+                <text x="282" y="88" text-anchor="middle" fill="#CBD5E1" font-family="JetBrains Mono, monospace" font-size="8.5">SUEZ</text>
+              </g>
+              <g>
+                <circle id="nlrtm-node" cx="382" cy="48" r="6" fill="#0F294A" stroke="#94A3B8" stroke-width="2" />
+                <text x="382" y="29" text-anchor="middle" fill="#E2E8F0" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">NLRTM</text>
+                <text x="382" y="69" text-anchor="middle" fill="#94A3B8" font-family="JetBrains Mono, monospace" font-size="8">Rotterdam</text>
+              </g>
+
+              <!-- Animated Vessel Marker -->
+              <g id="vessel-marker" class="vessel-marker" style="transform: translate(152px, 38px)">
+                <polygon points="-9,-3 9,-3 6,4 -7,4" fill="#F59E0B" />
+                <rect x="-5" y="-8" width="7" height="5" rx="1" fill="#FFFFFF" />
+                <rect x="-1" y="-11" width="2" height="3" fill="#CBD5E1" />
+              </g>
+            </svg>
+          </div>
+
+          <!-- Container Manifest Strip -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
+            <div class="p-2 rounded bg-white/5 border border-white/10 min-w-0">
+              <span class="text-slate-300 block">CONTAINER</span>
+              <span id="manifest-container" class="text-white font-semibold truncate block mt-0.5 tabular-nums">MSKU 481920-4</span>
+            </div>
+            <div class="p-2 rounded bg-white/5 border border-white/10 min-w-0">
+              <span class="text-slate-300 block">LC INSTRUMENT</span>
+              <span id="manifest-lc" class="text-white font-semibold truncate block mt-0.5 tabular-nums">DB-DE-LC-88412</span>
+            </div>
+            <div class="p-2 rounded bg-white/5 border border-white/10 min-w-0">
+              <span class="text-slate-300 block">CARGO / TERM</span>
+              <span id="manifest-term" class="text-amber-200 font-semibold truncate block mt-0.5">CIF Rotterdam</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Archival Customs Ledger Workbench -->
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <!-- Left Column (5 cols): PDF Intake Dropzone + Generated Pune Docs -->
+      <div class="lg:col-span-5 bg-white border border-ledger rounded-lg p-5 space-y-4">
+        <div class="flex items-center justify-between gap-2 border-b border-ledger pb-3">
+          <div>
+            <h2 class="font-display font-bold text-base text-navy">Trade Document Packet Intake</h2>
+            <p class="text-xs text-slate-600 mt-0.5">Upload 1–6 PDFs for live Gemini 4 + UCP 600 verification</p>
+          </div>
+          <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-navy-soft text-navy font-semibold">PDF ONLY</span>
+        </div>
+
+        <!-- Semantic Label + Visually Hidden File Input (No nested interactive controls) -->
+        <input
+          id="file-input"
+          type="file"
+          accept="application/pdf,.pdf"
+          multiple
+          class="sr-only peer"
+        />
+        <label
           id="dropzone"
-          role="button"
-          tabindex="0"
-          aria-label="Drop 1 to 6 export PDFs here or press Enter to browse files"
-          class="dropzone border-2 border-dashed border-ledger rounded-lg p-5 text-center cursor-pointer bg-paper/70 hover:border-navy hover:bg-navy-soft/40"
+          for="file-input"
+          class="dropzone block relative border-2 border-dashed border-ledger rounded-lg p-5 text-center cursor-pointer bg-paper/80 hover:border-navy hover:bg-navy-soft/40 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-brass peer-focus-visible:outline-offset-2"
         >
-          <input
-            id="file-input"
-            type="file"
-            accept="application/pdf,.pdf"
-            multiple
-            class="sr-only"
-          />
-          <div class="mx-auto w-10 h-10 rounded-md bg-navy-soft text-navy flex items-center justify-center mb-2.5">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+          <div class="mx-auto w-11 h-11 rounded-md bg-navy text-white flex items-center justify-center mb-3">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
             </svg>
           </div>
-          <p class="text-sm font-semibold text-navy">
-            Drop LC, Invoice, Packing List &amp; B/L PDFs
-          </p>
-          <p class="text-xs text-gray-600 mt-1">
-            Up to 6 PDFs · Max 10 MB each · Zero server-side document retention
-          </p>
-        </div>
+          <span class="block text-sm font-semibold text-navy">
+            Drop LC, Commercial Invoice, Packing List &amp; B/L
+          </span>
+          <span class="block text-xs text-slate-600 mt-1">
+            Up to 6&nbsp;PDFs · Max 10&nbsp;MB each · Zero server-side storage
+          </span>
+        </label>
 
-        <!-- Selected Files List (shown when user picks files) -->
-        <div id="selected-files-wrap" class="hidden space-y-2">
-          <div class="flex items-center justify-between text-xs font-medium text-gray-700">
-            <span id="selected-files-count">0 PDFs queued</span>
+        <!-- Queued Upload Files -->
+        <div id="selected-files-wrap" class="hidden space-y-2.5">
+          <div class="flex items-center justify-between text-xs font-medium text-slate-700">
+            <span id="selected-files-count" class="font-mono tabular-nums">0 PDFs queued</span>
             <button
               id="clear-files-btn"
               type="button"
-              class="text-xs font-medium text-gray-600 hover:text-navy underline min-h-[44px] px-2"
+              class="btn-tactile text-xs font-medium text-slate-600 hover:text-navy underline min-h-[44px] px-2"
             >
               Clear files
             </button>
@@ -300,94 +515,71 @@
           <button
             id="run-upload-audit-btn"
             type="button"
-            class="btn-tactile w-full min-h-[44px] px-4 py-2.5 rounded-md bg-navy hover:bg-navy-hover text-white font-semibold text-sm flex items-center justify-center gap-2"
+            class="btn-tactile w-full min-h-[46px] px-4 py-2.5 rounded-md bg-navy hover:bg-navy-hover text-white font-semibold text-sm flex items-center justify-center gap-2"
           >
             <span>Run Pre-Audit on Selected PDFs</span>
           </button>
         </div>
 
-        <!-- Primary Demo Actions -->
-        <div class="pt-2 border-t border-ledger space-y-2.5">
+        <!-- Downloadable Generated Sample PDFs -->
+        <div class="pt-3 border-t border-ledger space-y-2.5">
           <div class="flex items-center justify-between">
-            <span class="text-xs font-mono uppercase tracking-wider text-gray-600">
-              Bundled Pune Export Demo
+            <span class="text-[11px] font-mono uppercase tracking-wider text-slate-600 font-semibold">
+              Inspect Sample Pune Trade PDFs
             </span>
-            <span class="text-xs font-mono text-gray-500">Chakan MIDC → Rotterdam</span>
+            <span class="text-[11px] font-mono text-slate-500">Chakan → Rotterdam</span>
           </div>
-
-          <button
-            id="load-sample-btn"
-            type="button"
-            class="btn-tactile w-full min-h-[46px] px-4 py-2.5 rounded-md bg-amberbrand-text hover:bg-amberbrand-hover text-white font-semibold text-sm flex items-center justify-center gap-2"
-          >
-            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5-2a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <span>Load Sample Pune Export Packet (4 PDFs)</span>
-          </button>
-
-          <button
-            id="load-clean-btn"
-            type="button"
-            class="btn-tactile w-full min-h-[44px] px-4 py-2 rounded-md bg-white hover:bg-navy-soft text-navy border border-ledger font-medium text-sm"
-          >
-            Compare Clean Bank-Compliant Packet (0 Traps)
-          </button>
-
-          <!-- Download links to inspect actual generated PDFs -->
-          <div class="pt-1">
-            <p class="text-[11px] font-mono uppercase tracking-wider text-gray-500 mb-1.5">
-              Inspect Generated Pune PDFs
-            </p>
-            <div class="grid grid-cols-2 gap-1.5 text-xs">
-              <a
-                href="/sample-pdfs/01_Letter_of_Credit.pdf"
-                target="_blank"
-                rel="noopener"
-                class="min-h-[44px] px-2.5 py-2 rounded border border-ledger bg-paper hover:border-navy text-navy font-mono truncate flex items-center gap-1.5"
-              >
-                <span>01</span><span class="truncate">Letter_of_Credit.pdf</span>
-              </a>
-              <a
-                href="/sample-pdfs/02_Commercial_Invoice.pdf"
-                target="_blank"
-                rel="noopener"
-                class="min-h-[44px] px-2.5 py-2 rounded border border-ledger bg-paper hover:border-navy text-navy font-mono truncate flex items-center gap-1.5"
-              >
-                <span>02</span><span class="truncate">Commercial_Invoice.pdf</span>
-              </a>
-              <a
-                href="/sample-pdfs/03_Packing_List.pdf"
-                target="_blank"
-                rel="noopener"
-                class="min-h-[44px] px-2.5 py-2 rounded border border-ledger bg-paper hover:border-navy text-navy font-mono truncate flex items-center gap-1.5"
-              >
-                <span>03</span><span class="truncate">Packing_List.pdf</span>
-              </a>
-              <a
-                href="/sample-pdfs/04_Bill_of_Lading.pdf"
-                target="_blank"
-                rel="noopener"
-                class="min-h-[44px] px-2.5 py-2 rounded border border-ledger bg-paper hover:border-navy text-navy font-mono truncate flex items-center gap-1.5"
-              >
-                <span>04</span><span class="truncate">Bill_of_Lading.pdf</span>
-              </a>
-            </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <a
+              href="/sample-pdfs/01_Letter_of_Credit.pdf"
+              target="_blank"
+              rel="noopener"
+              class="btn-tactile min-h-[44px] px-2.5 py-2 rounded border border-ledger bg-paper hover:border-navy text-navy font-mono flex items-center gap-2 min-w-0"
+            >
+              <span class="px-1.5 py-0.5 rounded bg-navy text-white text-[10px] shrink-0">01</span>
+              <span class="truncate">Letter of Credit</span>
+            </a>
+            <a
+              href="/sample-pdfs/02_Commercial_Invoice.pdf"
+              target="_blank"
+              rel="noopener"
+              class="btn-tactile min-h-[44px] px-2.5 py-2 rounded border border-ledger bg-paper hover:border-navy text-navy font-mono flex items-center gap-2 min-w-0"
+            >
+              <span class="px-1.5 py-0.5 rounded bg-navy text-white text-[10px] shrink-0">02</span>
+              <span class="truncate">Commercial Invoice</span>
+            </a>
+            <a
+              href="/sample-pdfs/03_Packing_List.pdf"
+              target="_blank"
+              rel="noopener"
+              class="btn-tactile min-h-[44px] px-2.5 py-2 rounded border border-ledger bg-paper hover:border-navy text-navy font-mono flex items-center gap-2 min-w-0"
+            >
+              <span class="px-1.5 py-0.5 rounded bg-navy text-white text-[10px] shrink-0">03</span>
+              <span class="truncate">Packing List</span>
+            </a>
+            <a
+              href="/sample-pdfs/04_Bill_of_Lading.pdf"
+              target="_blank"
+              rel="noopener"
+              class="btn-tactile min-h-[44px] px-2.5 py-2 rounded border border-ledger bg-paper hover:border-navy text-navy font-mono flex items-center gap-2 min-w-0"
+            >
+              <span class="px-1.5 py-0.5 rounded bg-navy text-white text-[10px] shrink-0">04</span>
+              <span class="truncate">Bill of Lading</span>
+            </a>
           </div>
         </div>
       </div>
 
-      <!-- Right Column (7 cols): 3-Stage Pipeline Telemetry + Executive Verdict -->
+      <!-- Right Column (7 cols): 3-Stage Hybrid Pipeline + Executive Verdict -->
       <div class="lg:col-span-7 space-y-5">
-        <!-- 3-Stage Pipeline Progress Card -->
         <div class="bg-white border border-ledger rounded-lg p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 class="text-xs font-mono uppercase tracking-wider text-gray-600">
-                Hybrid Verification Pipeline
+              <h2 class="text-[11px] font-mono uppercase tracking-wider text-slate-600 font-semibold">
+                2-Layer Hybrid Verification Pipeline
               </h2>
               <p id="pipeline-status-text" role="status" aria-live="polite" class="text-sm font-semibold text-navy mt-0.5">
-                Ready — drop export PDFs or run the bundled Pune packet
+                Ready — drop export PDFs or audit the bundled Pune packet above
               </p>
             </div>
             <div class="flex items-center gap-2">
@@ -414,34 +606,34 @@
           ></progress>
 
           <ol class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <li id="stage-1" class="p-3 rounded-md border border-ledger bg-paper/70">
-              <div class="flex items-center justify-between font-mono text-[11px] text-gray-600">
+            <li id="stage-1" class="p-3 rounded-md border border-ledger bg-paper/75">
+              <div class="flex items-center justify-between font-mono text-[11px] text-slate-600">
                 <span>STAGE 01</span>
                 <span data-stage-state class="font-semibold">IDLE</span>
               </div>
               <p class="font-semibold text-navy mt-1">Multimodal Gemini 4 Extraction</p>
-              <p class="text-gray-600 mt-0.5">Verbatim JSON + page citations</p>
+              <p class="text-slate-600 mt-0.5">Verbatim JSON + page citations</p>
             </li>
-            <li id="stage-2" class="p-3 rounded-md border border-ledger bg-paper/70">
-              <div class="flex items-center justify-between font-mono text-[11px] text-gray-600">
+            <li id="stage-2" class="p-3 rounded-md border border-ledger bg-paper/75">
+              <div class="flex items-center justify-between font-mono text-[11px] text-slate-600">
                 <span>STAGE 02</span>
                 <span data-stage-state class="font-semibold">IDLE</span>
               </div>
               <p class="font-semibold text-navy mt-1">Deterministic UCP 600 Audit</p>
-              <p class="text-gray-600 mt-0.5">Pure Python Decimal &amp; date rules</p>
+              <p class="text-slate-600 mt-0.5">Pure Python Decimal &amp; date rules</p>
             </li>
-            <li id="stage-3" class="p-3 rounded-md border border-ledger bg-paper/70">
-              <div class="flex items-center justify-between font-mono text-[11px] text-gray-600">
+            <li id="stage-3" class="p-3 rounded-md border border-ledger bg-paper/75">
+              <div class="flex items-center justify-between font-mono text-[11px] text-slate-600">
                 <span>STAGE 03</span>
                 <span data-stage-state class="font-semibold">IDLE</span>
               </div>
               <p class="font-semibold text-navy mt-1">Redline &amp; Amendment Draft</p>
-              <p class="text-gray-600 mt-0.5">Owner-grouped Bank / CHA email</p>
+              <p class="text-slate-600 mt-0.5">Owner-grouped Bank / CHA email</p>
             </li>
           </ol>
         </div>
 
-        <!-- Error State Banner (Recoverable Retry) -->
+        <!-- Recoverable Error State -->
         <div
           id="error-banner"
           role="alert"
@@ -459,47 +651,47 @@
               type="button"
               class="btn-tactile min-h-[44px] shrink-0 px-3.5 py-2 rounded-md bg-red-800 hover:bg-red-900 text-white text-xs font-semibold"
             >
-              Retry Sample Audit
+              Retry Audit
             </button>
           </div>
         </div>
 
-        <!-- Empty Initial Guidance Card (hidden once an audit loads) -->
-        <div id="empty-state-card" class="bg-white border border-ledger rounded-lg p-6 space-y-4">
+        <!-- Initial Rule Ledger Overview (Hidden once audit loads) -->
+        <div id="empty-state-card" class="bg-white border border-ledger rounded-lg p-5 space-y-4">
           <div class="flex items-center justify-between border-b border-ledger pb-3">
             <h3 class="font-display font-bold text-base text-navy">
-              What ClearPort AI Checks Deterministically
+              Deterministic Rule Ledger (Zero LLM Math)
             </h3>
-            <span class="text-xs font-mono text-gray-600">10 Rules · Zero LLM Math</span>
+            <span class="text-xs font-mono text-slate-600">10+ Rules · ICC Pub. 600 &amp; DGFT</span>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-            <div class="p-3 rounded border border-ledger bg-paper/50">
-              <p class="font-mono text-xs text-amberbrand-text font-semibold">UCP 600 Art. 14(c) / 6(d)</p>
+            <div class="p-3.5 rounded border border-ledger bg-paper/60">
+              <p class="font-mono text-xs text-brass-text font-semibold">UCP 600 Art. 14(c) / 6(d)</p>
               <p class="font-semibold text-navy mt-0.5">Shipment, Expiry &amp; 21-Day Cutoff</p>
-              <p class="text-xs text-gray-600 mt-1">Flags late B/L dates, expired credits, and stale presentation deadlines.</p>
+              <p class="text-xs text-slate-600 mt-1">Catches late B/L dates, expired credits, and tight banking windows.</p>
             </div>
-            <div class="p-3 rounded border border-ledger bg-paper/50">
-              <p class="font-mono text-xs text-amberbrand-text font-semibold">UCP 600 Art. 18(b) &amp; 18(c)</p>
-              <p class="font-semibold text-navy mt-0.5">Overdrawing &amp; Verbatim Specs</p>
-              <p class="text-xs text-gray-600 mt-1">Decimal tolerance checks plus mandatory technical grade/heat-treatment matching.</p>
+            <div class="p-3.5 rounded border border-ledger bg-paper/60">
+              <p class="font-mono text-xs text-brass-text font-semibold">UCP 600 Art. 18(b) &amp; 18(c)</p>
+              <p class="font-semibold text-navy mt-0.5">Overdrawing &amp; Field 45A Specs</p>
+              <p class="text-xs text-slate-600 mt-1">Exact Decimal tolerance checks and verbatim grade/process matching.</p>
             </div>
-            <div class="p-3 rounded border border-ledger bg-paper/50">
-              <p class="font-mono text-xs text-amberbrand-text font-semibold">UCP 600 Art. 14(d) &amp; Incoterms</p>
-              <p class="font-semibold text-navy mt-0.5">Weight, Packages, Ports &amp; Freight</p>
-              <p class="text-xs text-gray-600 mt-1">Cross-checks VGM/gross weights, net&le;gross physics, ports, and CIF Prepaid terms.</p>
+            <div class="p-3.5 rounded border border-ledger bg-paper/60">
+              <p class="font-mono text-xs text-brass-text font-semibold">UCP 600 Art. 14(d) &amp; Art. 27</p>
+              <p class="font-semibold text-navy mt-0.5">Weights, Tare, Ports &amp; Clean B/L</p>
+              <p class="text-xs text-slate-600 mt-1">Cross-checks VGM weight deltas, net&le;gross invariants, and CIF Prepaid terms.</p>
             </div>
-            <div class="p-3 rounded border border-ledger bg-paper/50">
-              <p class="font-mono text-xs text-amberbrand-text font-semibold">ICEGATE / DGFT FTP 2023</p>
+            <div class="p-3.5 rounded border border-ledger bg-paper/60">
+              <p class="font-mono text-xs text-brass-text font-semibold">ICEGATE / DGFT FTP 2023</p>
               <p class="font-semibold text-navy mt-0.5">8-Digit ITC-HS &amp; RoDTEP Claim</p>
-              <p class="text-xs text-gray-600 mt-1">Prevents Shipping Bill holds and ~1% export duty remission forfeiture.</p>
+              <p class="text-xs text-slate-600 mt-1">Prevents Shipping Bill holds and ~1% export duty remission forfeiture.</p>
             </div>
           </div>
         </div>
 
-        <!-- Executive Verdict Banner (Loaded State) -->
+        <!-- Executive Verdict Deck (Loaded State) -->
         <div id="verdict-card" class="hidden bg-white border border-ledger rounded-lg overflow-hidden card-enter">
           <div id="verdict-header" class="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-ledger">
-            <div class="space-y-1.5">
+            <div class="space-y-1.5 min-w-0">
               <div class="flex flex-wrap items-center gap-2">
                 <span
                   id="verdict-badge"
@@ -507,13 +699,13 @@
                 ></span>
                 <span
                   id="simulation-pill"
-                  class="hidden px-2.5 py-1 rounded font-mono text-xs font-semibold bg-amberbrand-soft text-amberbrand border border-amber-300"
+                  class="hidden px-2.5 py-1 rounded font-mono text-xs font-semibold bg-brass-soft text-brass-text border border-amber-300"
                 >
                   WHAT-IF SIMULATION ACTIVE
                 </span>
               </div>
               <h2 id="verdict-title" class="font-display font-extrabold text-xl text-navy"></h2>
-              <p id="verdict-delay" class="text-sm text-gray-700"></p>
+              <p id="verdict-delay" class="text-sm text-slate-700"></p>
             </div>
 
             <!-- Interactive SVG Risk Score Gauge -->
@@ -537,44 +729,42 @@
                 </svg>
                 <div class="absolute inset-0 flex flex-col items-center justify-center">
                   <span id="risk-score-val" class="font-mono font-bold text-lg text-navy tabular-nums leading-none">0</span>
-                  <span class="text-[10px] font-mono text-gray-500 mt-0.5">RISK</span>
+                  <span class="text-[11px] font-mono font-semibold text-slate-700 mt-0.5">RISK</span>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Key Financial & Timing Strip -->
-          <div class="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-ledger bg-paper/60 text-xs">
-            <div class="p-3.5">
-              <span class="font-mono text-gray-500 uppercase">Discrepancies</span>
+          <div class="grid grid-cols-2 sm:grid-cols-4 bg-paper/70 text-xs">
+            <div class="p-3.5 border-r border-b sm:border-b-0 border-ledger">
+              <span class="font-mono text-slate-600 uppercase">Discrepancies</span>
               <p id="metric-count" class="font-mono font-bold text-base text-navy tabular-nums mt-0.5">0</p>
-              <p id="metric-breakdown" class="text-[11px] text-gray-600 mt-0.5"></p>
+              <p id="metric-breakdown" class="text-[11px] text-slate-600 mt-0.5"></p>
             </div>
-            <div class="p-3.5">
-              <span class="font-mono text-gray-500 uppercase">Direct Exposure</span>
+            <div class="p-3.5 border-b sm:border-b-0 sm:border-r border-ledger">
+              <span class="font-mono text-slate-600 uppercase">Direct Exposure</span>
               <p id="metric-exposure" class="font-mono font-bold text-base text-navy tabular-nums mt-0.5">$0.00</p>
-              <p id="metric-exposure-sub" class="text-[11px] text-gray-600 mt-0.5"></p>
+              <p id="metric-exposure-sub" class="text-[11px] text-slate-600 mt-0.5"></p>
             </div>
-            <div class="p-3.5">
-              <span class="font-mono text-gray-500 uppercase">Presentation Cutoff</span>
+            <div class="p-3.5 border-r border-ledger">
+              <span class="font-mono text-slate-600 uppercase">Presentation Cutoff</span>
               <p id="metric-deadline" class="font-mono font-bold text-base text-navy tabular-nums mt-0.5">—</p>
-              <p class="text-[11px] text-gray-600 mt-0.5">UCP 600 Art. 14(c)</p>
+              <p class="text-[11px] text-slate-600 mt-0.5">UCP 600 Art. 14(c)</p>
             </div>
             <div class="p-3.5">
-              <span class="font-mono text-gray-500 uppercase">Audit Latency</span>
+              <span class="font-mono text-slate-600 uppercase">Audit Latency</span>
               <p id="metric-latency" class="font-mono font-bold text-base text-navy tabular-nums mt-0.5">0 ms</p>
-              <p id="metric-model" class="text-[11px] text-gray-600 truncate mt-0.5"></p>
+              <p id="metric-model" class="text-[11px] text-slate-600 break-words mt-0.5"></p>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Bottom Workbench Section: Tabbed Redlines, Cross-Doc Matrix, Amendment Draft, Extracted JSON -->
+    <!-- Bottom Tabbed Audit Workbench -->
     <section id="results-workbench" class="hidden bg-white border border-ledger rounded-lg overflow-hidden card-enter">
-      <!-- Tab Bar + Quick Actions -->
-      <div class="border-b border-ledger bg-paper/70 px-4 sm:px-5 pt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div role="tablist" aria-label="Audit report views" class="tablist-scroll flex items-center gap-1 overflow-x-auto pb-0">
+      <div class="border-b border-ledger bg-paper/75 px-4 sm:px-5 pt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div role="tablist" aria-label="Audit report views" class="flex flex-wrap items-center gap-1 pb-0">
           <button
             id="tab-redlines"
             role="tab"
@@ -583,9 +773,9 @@
             aria-controls="panel-redlines"
             tabindex="0"
             data-tab="redlines"
-            class="tab-btn min-h-[44px] px-3.5 py-2 text-sm font-semibold border-b-2 border-navy text-navy whitespace-nowrap"
+            class="tab-btn min-h-[44px] px-3.5 py-2 text-sm font-medium border-b-2 border-navy text-navy whitespace-nowrap"
           >
-            Redline Discrepancies <span id="tab-count-badge" class="ml-1 font-mono text-xs px-1.5 py-0.5 rounded bg-navy text-white">0</span>
+            Redline Discrepancies <span id="tab-count-badge" class="ml-1 font-mono text-xs px-1.5 py-0.5 rounded bg-navy text-white tabular-nums">0</span>
           </button>
           <button
             id="tab-matrix"
@@ -595,7 +785,7 @@
             aria-controls="panel-matrix"
             tabindex="-1"
             data-tab="matrix"
-            class="tab-btn min-h-[44px] px-3.5 py-2 text-sm font-medium border-b-2 border-transparent text-gray-600 hover:text-navy whitespace-nowrap"
+            class="tab-btn min-h-[44px] px-3.5 py-2 text-sm font-medium border-b-2 border-transparent text-slate-600 hover:text-navy whitespace-nowrap"
           >
             Cross-Document Matrix
           </button>
@@ -607,7 +797,7 @@
             aria-controls="panel-email"
             tabindex="-1"
             data-tab="email"
-            class="tab-btn min-h-[44px] px-3.5 py-2 text-sm font-medium border-b-2 border-transparent text-gray-600 hover:text-navy whitespace-nowrap"
+            class="tab-btn min-h-[44px] px-3.5 py-2 text-sm font-medium border-b-2 border-transparent text-slate-600 hover:text-navy whitespace-nowrap"
           >
             Bank / CHA Amendment Draft
           </button>
@@ -619,40 +809,40 @@
             aria-controls="panel-json"
             tabindex="-1"
             data-tab="json"
-            class="tab-btn min-h-[44px] px-3.5 py-2 text-sm font-medium border-b-2 border-transparent text-gray-600 hover:text-navy whitespace-nowrap"
+            class="tab-btn min-h-[44px] px-3.5 py-2 text-sm font-medium border-b-2 border-transparent text-slate-600 hover:text-navy whitespace-nowrap"
           >
             Extracted JSON &amp; Citations
           </button>
         </div>
 
-        <div class="flex items-center gap-2 pb-2 sm:pb-2 shrink-0">
+        <div class="flex items-center gap-2 pb-2 shrink-0">
           <button
             id="reset-sim-btn"
             type="button"
-            class="hidden btn-tactile min-h-[44px] px-3 py-2 rounded border border-amber-400 bg-amberbrand-soft text-amberbrand-text text-xs font-semibold hover:bg-amber-100"
+            class="hidden btn-tactile min-h-[44px] px-3.5 py-2 rounded border border-amber-400 bg-brass-soft text-brass-text text-xs font-semibold hover:bg-amber-100"
           >
             Reset Simulated Fixes
           </button>
           <button
             id="quick-copy-email-btn"
             type="button"
-            class="btn-tactile min-h-[44px] px-3.5 py-2 rounded bg-navy hover:bg-navy-hover text-white text-xs font-semibold"
+            class="btn-tactile min-h-[44px] px-4 py-2 rounded bg-navy hover:bg-navy-hover text-white text-xs font-semibold"
           >
             Copy Bank Amendment Email
           </button>
         </div>
       </div>
 
-      <!-- Panel 1: Interactive Redline Discrepancies with What-If Fix Simulator -->
+      <!-- Panel 1: Redlines + What-If Simulator -->
       <div id="panel-redlines" role="tabpanel" aria-labelledby="tab-redlines" class="p-5 space-y-4">
-        <div id="sim-explainer" class="hidden flex flex-wrap items-center justify-between gap-2 p-3 rounded-md bg-navy-soft/70 border border-ledger text-xs text-navy">
+        <div id="sim-explainer" class="hidden flex flex-wrap items-center justify-between gap-2 p-3 rounded-md bg-navy-soft/80 border border-ledger text-xs text-navy">
           <span>
-            <strong>Interactive Pre-Audit Simulator:</strong> Toggle <em>Simulate Fix</em> on any redline to preview its impact on UCP 600 bankability, financial exposure, and remaining amendment email items.
+            <strong>Interactive Pre-Audit Simulator:</strong> Toggle <em>Simulate Fix</em> on any redline to preview sea-corridor clearance, exposure savings, and the updated amendment draft.
           </span>
           <button
             id="sim-fix-all-btn"
             type="button"
-            class="font-semibold underline hover:text-amberbrand-text min-h-[44px] px-2"
+            class="btn-tactile font-semibold underline hover:text-brass-text min-h-[44px] px-2"
           >
             Preview all resolved
           </button>
@@ -661,14 +851,14 @@
         <div id="discrepancy-list" class="space-y-4"></div>
       </div>
 
-      <!-- Panel 2: Cross-Document Comparison Matrix (LC vs Invoice vs Packing List vs B/L) -->
+      <!-- Panel 2: Cross-Document Matrix -->
       <div id="panel-matrix" role="tabpanel" aria-labelledby="tab-matrix" class="hidden p-5 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="font-display font-bold text-base text-navy">4-Document Cross-Verification Ledger</h3>
-            <p class="text-xs text-gray-600">Side-by-side comparison of extracted fields across Letter of Credit, Commercial Invoice, Packing List, and Ocean Bill of Lading.</p>
+            <p class="text-xs text-slate-600">Side-by-side comparison across Letter of Credit, Commercial Invoice, Packing List, and Ocean Bill of Lading.</p>
           </div>
-          <span class="text-xs font-mono text-gray-500">Highlighted cells indicate deterministic conflicts</span>
+          <span class="text-xs font-mono text-slate-600">Red markers indicate active conflicts</span>
         </div>
         <div class="overflow-x-auto border border-ledger rounded-lg">
           <table class="w-full text-left border-collapse text-xs sm:text-sm">
@@ -686,15 +876,15 @@
         </div>
       </div>
 
-      <!-- Panel 3: Ready-to-Send Bank / CHA Amendment Email Draft -->
+      <!-- Panel 3: Amendment Email Draft -->
       <div id="panel-email" role="tabpanel" aria-labelledby="tab-email" class="hidden p-5 space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 class="font-display font-bold text-base text-navy">
               Action-Grouped Bank, Forwarder &amp; CHA Amendment Draft
             </h3>
-            <p class="text-xs text-gray-600">
-              Grouped by responsible party so your export desk can dispatch corrections immediately before original presentation.
+            <p class="text-xs text-slate-600">
+              Grouped by responsible stakeholder so your export desk can dispatch corrections prior to original presentation.
             </p>
           </div>
           <div class="flex items-center gap-2">
@@ -717,54 +907,52 @@
 
         <pre
           id="email-draft-box"
-          class="p-4 rounded-lg bg-paper border border-ledger font-mono text-xs sm:text-[13px] leading-relaxed text-gray-900 whitespace-pre-wrap overflow-x-auto"
+          class="p-4 rounded-lg bg-paper border border-ledger font-mono text-xs sm:text-[13px] leading-relaxed text-slate-900 whitespace-pre-wrap overflow-x-auto"
         ></pre>
       </div>
 
-      <!-- Panel 4: Collapsible Extracted JSON Inspector & Page Citations -->
+      <!-- Panel 4: Extracted JSON & Citations -->
       <div id="panel-json" role="tabpanel" aria-labelledby="tab-json" class="hidden p-5 space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="font-display font-bold text-base text-navy">
               Structured Gemini 4 Extraction Payload &amp; Verbatim Citations
             </h3>
-            <p class="text-xs text-gray-600">
+            <p class="text-xs text-slate-600">
               Exact Pydantic-validated JSON passed from Layer 1 into the deterministic Python verifier.
             </p>
           </div>
           <button
             id="copy-json-btn"
             type="button"
-            class="btn-tactile min-h-[40px] px-3.5 py-1.5 rounded border border-ledger bg-paper hover:border-navy text-navy text-xs font-semibold"
+            class="btn-tactile min-h-[44px] px-3.5 py-2 rounded border border-ledger bg-paper hover:border-navy text-navy text-xs font-semibold"
           >
             Copy Extracted JSON
           </button>
         </div>
 
-        <!-- Source Field Citations -->
         <div class="space-y-2">
-          <h4 class="text-xs font-mono uppercase tracking-wider text-gray-600">
+          <h4 class="text-xs font-mono uppercase tracking-wider text-slate-600">
             PDF Page &amp; Verbatim Snippet Citations
           </h4>
           <div id="citations-grid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
         </div>
 
-        <!-- Collapsible Raw JSON Inspector -->
         <details open class="border border-ledger rounded-lg overflow-hidden">
-          <summary class="cursor-pointer select-none px-4 py-3 bg-paper font-mono text-xs font-semibold text-navy flex items-center justify-between">
+          <summary class="cursor-pointer select-none px-4 py-3 bg-paper font-mono text-xs font-semibold text-navy flex items-center justify-between min-h-[44px]">
             <span>Inspect Raw Extracted DocumentBundle JSON</span>
-            <span class="text-gray-500">Click to collapse / expand</span>
+            <span class="text-slate-600">Toggle</span>
           </summary>
           <pre
             id="json-inspector-code"
-            class="code-scroll p-4 bg-slate-950 text-slate-100 font-mono text-xs leading-relaxed overflow-auto max-h-[440px]"
+            class="code-scroll p-4 bg-harbor text-slate-100 font-mono text-xs leading-relaxed overflow-auto max-h-[440px]"
           ></pre>
         </details>
       </div>
     </section>
   </main>
 
-  <footer class="max-w-7xl mx-auto px-4 sm:px-6 py-6 text-xs text-gray-600 flex flex-col sm:flex-row items-center justify-between gap-2 border-t border-ledger mt-6">
+  <footer class="max-w-7xl mx-auto px-4 sm:px-6 py-6 text-xs text-slate-600 flex flex-col sm:flex-row items-center justify-between gap-2 border-t border-ledger mt-6">
     <span>ClearPort AI · Built for Gemini 4 Sprints Pune (Dec 19, 2026)</span>
     <span class="font-mono">Layer 1: google-genai Interactions API · Layer 2: Pure Python UCP 600 / ISBP 821 / ICEGATE</span>
   </footer>
@@ -772,7 +960,6 @@
   <script>
     "use strict";
 
-    // Application state
     const state = {
       selectedFiles: [],
       report: null,
@@ -795,14 +982,14 @@
 
     function formatMoney(amount, currency = "USD") {
       const num = Number(amount || 0);
-      return `${currency} ${num.toLocaleString("en-US", {
+      return `${currency}\u00A0${num.toLocaleString("en-US", {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       })}`;
     }
 
     // -----------------------------------------------------------------------
-    // Health check badge on startup
+    // Health check telemetry
     // -----------------------------------------------------------------------
     async function loadHealth() {
       try {
@@ -830,20 +1017,20 @@
     function setStageState(stageIdx, mode) {
       const el = $(`stage-${stageIdx}`);
       const badge = el.querySelector("[data-stage-state]");
-      el.classList.remove("border-ledger", "border-amberbrand", "border-emerald-600", "bg-amberbrand-soft/60", "bg-emerald-50/70", "bg-paper/70");
-      badge.classList.remove("text-gray-600", "text-amberbrand", "text-emerald-700");
+      el.classList.remove("border-ledger", "border-brass", "border-emerald-600", "bg-brass-soft/60", "bg-emerald-50/75", "bg-paper/75");
+      badge.classList.remove("text-slate-600", "text-brass-text", "text-emerald-700");
 
       if (mode === "running") {
-        el.classList.add("border-amberbrand", "bg-amberbrand-soft/60");
-        badge.classList.add("text-amberbrand");
+        el.classList.add("border-brass", "bg-brass-soft/60");
+        badge.classList.add("text-brass-text");
         badge.textContent = "RUNNING";
       } else if (mode === "done") {
-        el.classList.add("border-emerald-600", "bg-emerald-50/70");
+        el.classList.add("border-emerald-600", "bg-emerald-50/75");
         badge.classList.add("text-emerald-700");
         badge.textContent = "DONE";
       } else {
-        el.classList.add("border-ledger", "bg-paper/70");
-        badge.classList.add("text-gray-600");
+        el.classList.add("border-ledger", "bg-paper/75");
+        badge.classList.add("text-slate-600");
         badge.textContent = "IDLE";
       }
     }
@@ -852,8 +1039,7 @@
       $("error-banner").classList.add("hidden");
       $("cancel-audit-btn").classList.remove("hidden");
       $("pipeline-status-text").textContent = label;
-      const prog = $("pipeline-progress");
-      prog.removeAttribute("value"); // native indeterminate state while running
+      $("pipeline-progress").removeAttribute("value");
       setStageState(1, "running");
       setStageState(2, "idle");
       setStageState(3, "idle");
@@ -861,8 +1047,7 @@
 
     function setPipelineComplete(report) {
       $("cancel-audit-btn").classList.add("hidden");
-      const prog = $("pipeline-progress");
-      prog.value = 100;
+      $("pipeline-progress").value = 100;
       setStageState(1, "done");
       setStageState(2, "done");
       setStageState(3, "done");
@@ -874,10 +1059,10 @@
         modeBadge.className = "text-xs font-mono px-2.5 py-1 rounded border border-emerald-300 bg-emerald-50 text-emerald-900";
       } else {
         modeBadge.textContent = `SAMPLE FIXTURE · ${report.model_used}`;
-        modeBadge.className = "text-xs font-mono px-2.5 py-1 rounded border border-amber-300 bg-amberbrand-soft text-amberbrand";
+        modeBadge.className = "text-xs font-mono px-2.5 py-1 rounded border border-amber-300 bg-brass-soft text-brass-text";
       }
 
-      $("pipeline-status-text").textContent = `Audit complete in ${report.processing_ms} ms — ${report.discrepancy_count} discrepancy item(s) detected`;
+      $("pipeline-status-text").textContent = `Audit complete in ${report.processing_ms}\u00A0ms — ${report.discrepancy_count} discrepancy item(s) detected`;
     }
 
     function setPipelineError(message) {
@@ -892,7 +1077,7 @@
     }
 
     // -----------------------------------------------------------------------
-    // File Drag & Drop + Selection Queue
+    // File Drag & Drop + Queue
     // -----------------------------------------------------------------------
     function renderSelectedFiles() {
       const wrap = $("selected-files-wrap");
@@ -911,15 +1096,15 @@
         .map((file, idx) => {
           const kb = Math.max(1, Math.round(file.size / 1024));
           return `
-            <li class="flex items-center justify-between gap-2 px-3 py-2 rounded border border-ledger bg-paper text-xs">
-              <span class="font-mono text-navy truncate">${escapeHtml(file.name)}</span>
-              <div class="flex items-center gap-2 shrink-0">
-                <span class="font-mono text-gray-500 tabular-nums">${kb} KB</span>
+            <li class="flex items-center justify-between gap-2 px-3 py-1.5 rounded border border-ledger bg-paper text-xs">
+              <span class="font-mono text-navy truncate min-w-0">${escapeHtml(file.name)}</span>
+              <div class="flex items-center gap-1 shrink-0">
+                <span class="font-mono text-slate-600 tabular-nums">${kb}\u00A0KB</span>
                 <button
                   type="button"
                   data-remove-file="${idx}"
                   aria-label="Remove ${escapeHtml(file.name)}"
-                  class="text-gray-500 hover:text-red-700 font-bold px-1.5 py-0.5 rounded"
+                  class="btn-tactile min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-600 hover:text-red-700 font-bold rounded"
                 >&times;</button>
               </div>
             </li>`;
@@ -943,8 +1128,7 @@
         setPipelineError("Only PDF files (.pdf) are supported. Select your LC, Invoice, Packing List, or B/L PDFs.");
         return;
       }
-      const merged = [...state.selectedFiles, ...incoming].slice(0, 6);
-      state.selectedFiles = merged;
+      state.selectedFiles = [...state.selectedFiles, ...incoming].slice(0, 6);
       $("error-banner").classList.add("hidden");
       renderSelectedFiles();
     }
@@ -980,7 +1164,6 @@
         delayText = "MODERATE SCRUTINY RISK (2–5 business days bank query / ICEGATE customs hold unless corrected)";
       }
 
-      // Compute remaining direct exposure dynamically
       const rodtepIssue = activeDiscrepancies.find((d) => d.id === "IND-002");
       const rodtepRisk = rodtepIssue ? Number(rodtepIssue.estimated_cost_impact_usd || 0) : 0;
       const bankFeeIssues = activeDiscrepancies.filter(
@@ -989,7 +1172,6 @@
       const bankFee = bankFeeIssues > 0 ? 150 + 75 * Math.max(0, bankFeeIssues - 1) : 0;
       const totalExposure = bankFee + rodtepRisk;
 
-      // Dynamic email draft when simulating fixes
       let emailDraft = report.amendment_email_draft;
       if (isSimulating) {
         const lcNo = report.extracted_bundle?.letter_of_credit?.lc_number || "N/A";
@@ -1033,6 +1215,55 @@
     }
 
     // -----------------------------------------------------------------------
+    // Sync Sea-Corridor Hero Manifest Map to Active Verdict
+    // -----------------------------------------------------------------------
+    function updateCorridorManifest(report, eff) {
+      const lc = report.extracted_bundle?.letter_of_credit;
+      const bl = report.extracted_bundle?.bill_of_lading;
+
+      if (lc || bl) {
+        const pol = lc?.port_of_loading?.split("(")[0].trim() || "Nhava Sheva";
+        const pod = lc?.port_of_discharge?.split("(")[0].trim() || "Rotterdam";
+        $("corridor-title").textContent = `Chakan MIDC → ${pol} → ${pod}`;
+        $("manifest-lc").textContent = lc?.lc_number || "Uploaded LC";
+        $("manifest-term").textContent = lc?.incoterm || bl?.freight_terms || "CIF";
+        $("manifest-container").textContent = bl?.bl_number || "30 Crates";
+      }
+
+      const stamp = $("corridor-stamp");
+      const routeFill = $("corridor-route-fill");
+      const vessel = $("vessel-marker");
+      const innsaNode = $("innsa-node");
+      const nlrtmNode = $("nlrtm-node");
+
+      if (eff.status === "REJECT_RISK") {
+        stamp.textContent = `PORT HOLD · ${eff.activeCount} TRAPS`;
+        stamp.className = "font-mono text-[11px] font-semibold px-2.5 py-1 rounded border border-red-400/50 bg-red-500/20 text-red-200 whitespace-nowrap";
+        routeFill.setAttribute("stroke", "#EF4444");
+        routeFill.style.strokeDashoffset = "245";
+        vessel.style.transform = "translate(152px, 38px)";
+        innsaNode.setAttribute("stroke", "#EF4444");
+        nlrtmNode.setAttribute("stroke", "#94A3B8");
+      } else if (eff.status === "WARNING") {
+        stamp.textContent = `BERTH REVIEW · ${eff.activeCount} ISSUE(S)`;
+        stamp.className = "font-mono text-[11px] font-semibold px-2.5 py-1 rounded border border-amber-300/50 bg-amber-500/20 text-amber-200 whitespace-nowrap";
+        routeFill.setAttribute("stroke", "#F59E0B");
+        routeFill.style.strokeDashoffset = "125";
+        vessel.style.transform = "translate(282px, 68px)";
+        innsaNode.setAttribute("stroke", "#F59E0B");
+        nlrtmNode.setAttribute("stroke", "#94A3B8");
+      } else {
+        stamp.textContent = eff.isSimulating ? "CLEARED (PREVIEW)" : "CLEARED FOR SAILING";
+        stamp.className = "font-mono text-[11px] font-semibold px-2.5 py-1 rounded border border-emerald-400/50 bg-emerald-500/20 text-emerald-200 whitespace-nowrap";
+        routeFill.setAttribute("stroke", "#10B981");
+        routeFill.style.strokeDashoffset = "0";
+        vessel.style.transform = "translate(382px, 48px)";
+        innsaNode.setAttribute("stroke", "#10B981");
+        nlrtmNode.setAttribute("stroke", "#10B981");
+      }
+    }
+
+    // -----------------------------------------------------------------------
     // Render Full Report Workbench
     // -----------------------------------------------------------------------
     function renderReport() {
@@ -1040,30 +1271,31 @@
       const eff = computeEffectiveView();
       if (!report || !eff) return;
 
+      updateCorridorManifest(report, eff);
+
       $("empty-state-card").classList.add("hidden");
       $("verdict-card").classList.remove("hidden");
       $("results-workbench").classList.remove("hidden");
 
-      // Verdict header styling
       const header = $("verdict-header");
       const badge = $("verdict-badge");
       const gaugeArc = $("risk-gauge-arc");
       header.className = "p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-ledger";
 
       if (eff.status === "REJECT_RISK") {
-        header.classList.add("bg-red-50/70");
+        header.classList.add("bg-red-50/75");
         badge.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded font-mono font-semibold text-xs tracking-wide bg-red-700 text-white";
         badge.textContent = "BANK REJECT RISK";
         $("verdict-title").textContent = `${eff.activeCount} Discrepancy Item(s) Blocking Clean Negotiation`;
         gaugeArc.setAttribute("stroke", "#B91C1C");
       } else if (eff.status === "WARNING") {
-        header.classList.add("bg-amber-50/70");
+        header.classList.add("bg-amber-50/75");
         badge.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded font-mono font-semibold text-xs tracking-wide bg-amber-700 text-white";
         badge.textContent = "SCRUTINY WARNING";
         $("verdict-title").textContent = `${eff.activeCount} Compliance Issue(s) Require Pre-Dispatch Fix`;
         gaugeArc.setAttribute("stroke", "#B45309");
       } else {
-        header.classList.add("bg-emerald-50/70");
+        header.classList.add("bg-emerald-50/75");
         badge.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded font-mono font-semibold text-xs tracking-wide bg-emerald-700 text-white";
         badge.textContent = "CLEAR — BANKABLE";
         $("verdict-title").textContent = "0 Active Discrepancies — Ready for Bank Presentation";
@@ -1074,19 +1306,17 @@
       $("simulation-pill").classList.toggle("hidden", !eff.isSimulating);
       $("reset-sim-btn").classList.toggle("hidden", !eff.isSimulating);
 
-      // Animate SVG risk gauge
       const circumference = 201.06;
       const offset = circumference - (eff.riskScore / 100) * circumference;
       gaugeArc.style.strokeDashoffset = String(offset);
       $("risk-score-val").textContent = String(eff.riskScore);
 
-      // Key metrics strip
       $("metric-count").textContent = `${eff.activeCount} / ${eff.totalCount}`;
       $("metric-breakdown").textContent = `${eff.breakdown.CRITICAL} Critical · ${eff.breakdown.HIGH} High · ${eff.breakdown.MEDIUM} Med`;
       $("metric-exposure").textContent = formatMoney(eff.totalExposure, "USD");
       $("metric-exposure-sub").textContent = `Bank ~$${eff.bankFee.toFixed(0)} · RoDTEP ~$${eff.rodtepRisk.toFixed(0)}`;
       $("metric-deadline").textContent = report.presentation_deadline || "N/A";
-      $("metric-latency").textContent = `${report.processing_ms} ms`;
+      $("metric-latency").textContent = `${report.processing_ms}\u00A0ms`;
       $("metric-model").textContent = report.model_used;
       $("tab-count-badge").textContent = String(eff.activeCount);
 
@@ -1105,7 +1335,7 @@
         container.innerHTML = `
           <div class="p-6 rounded-lg border border-emerald-300 bg-emerald-50/70 text-center space-y-2">
             <p class="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-800">UCP 600 · ISBP 821 · ICEGATE VERIFIED</p>
-            <h3 class="font-display font-bold text-lg text-emerald-950">All 10 Deterministic Compliance Checks Passed</h3>
+            <h3 class="font-display font-bold text-lg text-emerald-950">All Deterministic Compliance Checks Passed</h3>
             <p class="text-sm text-emerald-900 max-w-xl mx-auto">
               Shipment date, LC expiry, credit amount tolerance, verbatim Field 45A goods specs, cross-document weights,
               ports, Incoterms, 8-digit ITC-HS code, and DGFT RoDTEP declaration are consistent.
@@ -1132,14 +1362,14 @@
             : "border-amber-300 bg-white";
 
           return `
-            <article class="rounded-lg border ${borderAccent} overflow-hidden transition-colors">
-              <div class="px-4 py-3.5 border-b border-ledger/80 flex flex-wrap items-center justify-between gap-3 bg-paper/45">
+            <article class="rounded-lg border ${borderAccent} overflow-hidden">
+              <div class="px-4 py-3 border-b border-ledger/80 flex flex-wrap items-center justify-between gap-3 bg-paper/55">
                 <div class="flex flex-wrap items-center gap-2 min-w-0">
                   <span class="px-2 py-0.5 rounded font-mono text-[11px] font-semibold ${isFixed ? "bg-emerald-700 text-white" : sevBadge}">
                     ${isFixed ? "FIXED (PREVIEW)" : escapeHtml(d.severity)}
                   </span>
                   <span class="font-mono text-xs font-semibold text-navy">${escapeHtml(d.id)}</span>
-                  <span class="text-xs font-mono text-gray-600">${escapeHtml(d.rule_ref)}</span>
+                  <span class="text-xs font-mono text-slate-600">${escapeHtml(d.rule_ref)}</span>
                 </div>
                 <div class="flex items-center gap-2">
                   <span class="text-[11px] font-mono px-2 py-1 rounded bg-navy-soft text-navy">
@@ -1164,29 +1394,29 @@
                   <h3 class="font-display font-bold text-base text-navy ${isFixed ? "line-through" : ""}">
                     ${escapeHtml(d.title)}
                   </h3>
-                  <span class="text-xs font-mono text-gray-600">
+                  <span class="text-xs font-mono text-slate-600">
                     Sources: ${escapeHtml((d.source_docs || []).join(" · "))}
                   </span>
                 </div>
 
-                <p class="text-sm text-gray-700 leading-relaxed max-w-[72ch]">
+                <p class="text-sm text-slate-700 leading-relaxed max-w-[65ch]">
                   ${escapeHtml(d.explanation)}
                 </p>
 
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                  <div class="min-w-0 p-3 rounded border border-emerald-200 bg-emerald-50/50">
+                  <div class="min-w-0 p-3 rounded border border-emerald-200 bg-emerald-50/55">
                     <span class="font-mono uppercase text-[10px] font-semibold text-emerald-900">Expected (Compliant Rule)</span>
-                    <p class="font-mono text-gray-900 mt-1 break-words">${escapeHtml(d.expected_value)}</p>
+                    <p class="font-mono text-slate-900 mt-1 break-words">${escapeHtml(d.expected_value)}</p>
                   </div>
-                  <div class="min-w-0 p-3 rounded border border-red-200 bg-red-50/50">
+                  <div class="min-w-0 p-3 rounded border border-red-200 bg-red-50/55">
                     <span class="font-mono uppercase text-[10px] font-semibold text-red-900">Found in Document</span>
-                    <p class="font-mono text-gray-900 mt-1 break-words">${escapeHtml(d.found_value)}</p>
+                    <p class="font-mono text-slate-900 mt-1 break-words">${escapeHtml(d.found_value)}</p>
                   </div>
                 </div>
 
-                <div class="p-3 rounded bg-navy-soft/55 border border-ledger text-xs text-navy">
-                  <span class="font-mono uppercase font-semibold text-[10px] text-amberbrand-text">Recommended Fix:</span>
-                  <p class="mt-0.5 text-sm text-gray-900">${escapeHtml(d.recommended_fix)}</p>
+                <div class="p-3 rounded bg-navy-soft/60 border border-ledger text-xs text-navy">
+                  <span class="font-mono uppercase font-semibold text-[10px] text-brass-text">Recommended Fix:</span>
+                  <p class="mt-0.5 text-sm text-slate-900">${escapeHtml(d.recommended_fix)}</p>
                 </div>
               </div>
             </article>`;
@@ -1202,6 +1432,8 @@
             state.simulatedResolvedIds.add(id);
           }
           renderReport();
+          const refreshedBtn = container.querySelector(`[data-toggle-fix="${CSS.escape(id)}"]`);
+          if (refreshedBtn) refreshedBtn.focus();
         });
       });
     }
@@ -1234,7 +1466,7 @@
           inv: inv ? `Invoice Date: ${inv.invoice_date}` : "—",
           pl: "—",
           bl: bl ? `On Board: ${bl.shipped_on_board_date}` : "—",
-          conflict: ids.has("UCP-001") || ids.has("UCP-002"),
+          conflict: ids.has("UCP-001") || ids.has("UCP-002") || ids.has("UCP-003") || ids.has("UCP-003W"),
         },
         {
           label: "Amount & Currency",
@@ -1303,10 +1535,10 @@
           return `
             <tr class="${rowBg} align-top">
               <td class="p-3 font-semibold text-navy whitespace-nowrap">${statusDot}${escapeHtml(r.label)}</td>
-              <td class="p-3 font-mono text-xs text-gray-800 whitespace-pre-line">${escapeHtml(r.lc)}</td>
-              <td class="p-3 font-mono text-xs text-gray-800 whitespace-pre-line">${escapeHtml(r.inv)}</td>
-              <td class="p-3 font-mono text-xs text-gray-800 whitespace-pre-line">${escapeHtml(r.pl)}</td>
-              <td class="p-3 font-mono text-xs text-gray-800 whitespace-pre-line">${escapeHtml(r.bl)}</td>
+              <td class="p-3 font-mono text-xs text-slate-800 whitespace-pre-line">${escapeHtml(r.lc)}</td>
+              <td class="p-3 font-mono text-xs text-slate-800 whitespace-pre-line">${escapeHtml(r.inv)}</td>
+              <td class="p-3 font-mono text-xs text-slate-800 whitespace-pre-line">${escapeHtml(r.pl)}</td>
+              <td class="p-3 font-mono text-xs text-slate-800 whitespace-pre-line">${escapeHtml(r.bl)}</td>
             </tr>`;
         })
         .join("");
@@ -1326,17 +1558,17 @@
         ? citations
             .map(
               (c) => `
-              <div class="min-w-0 p-3 rounded border border-ledger bg-paper/60 text-xs space-y-1">
+              <div class="min-w-0 p-3 rounded border border-ledger bg-paper/65 text-xs space-y-1">
                 <div class="flex items-center justify-between gap-2 font-mono text-[11px] text-navy">
                   <span class="font-semibold truncate">${escapeHtml(c.document_name)}</span>
-                  <span class="shrink-0 text-gray-600">Page ${escapeHtml(c.page_number)}</span>
+                  <span class="shrink-0 text-slate-600">Page ${escapeHtml(c.page_number)}</span>
                 </div>
-                <p class="font-mono text-[11px] text-amberbrand-text break-all">${escapeHtml(c.field_name)}</p>
-                <p class="text-gray-700 font-mono text-[11px] break-words">"${escapeHtml(c.quote_snippet)}"</p>
+                <p class="font-mono text-[11px] text-brass-text break-all">${escapeHtml(c.field_name)}</p>
+                <p class="text-slate-700 font-mono text-[11px] break-words">"${escapeHtml(c.quote_snippet)}"</p>
               </div>`
             )
             .join("")
-        : `<p class="text-xs text-gray-600">No field citations captured for this run.</p>`;
+        : `<p class="text-xs text-slate-600">No field citations captured for this run.</p>`;
 
       $("json-inspector-code").textContent = JSON.stringify(report.extracted_bundle, null, 2);
     }
@@ -1356,10 +1588,8 @@
           btn.setAttribute("tabindex", active ? "0" : "-1");
           btn.classList.toggle("border-navy", active);
           btn.classList.toggle("text-navy", active);
-          btn.classList.toggle("font-semibold", active);
           btn.classList.toggle("border-transparent", !active);
-          btn.classList.toggle("text-gray-600", !active);
-          btn.classList.toggle("font-medium", !active);
+          btn.classList.toggle("text-slate-600", !active);
           panel.classList.toggle("hidden", !active);
         }
       };
@@ -1372,23 +1602,48 @@
       }
     }
 
+    function setTriggerButtonsBusy(busy) {
+      ["load-sample-btn", "load-clean-btn", "run-upload-audit-btn"].forEach((id) => {
+        const el = $(id);
+        if (el) el.disabled = busy;
+      });
+    }
+
+    async function completePipelineSmoothly(report) {
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      setStageState(1, "done");
+      setStageState(2, "running");
+      $("pipeline-progress").value = 68;
+      if (!reduced) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      setStageState(2, "done");
+      setStageState(3, "running");
+      $("pipeline-progress").value = 90;
+      if (!reduced) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      setPipelineComplete(report);
+      setTriggerButtonsBusy(false);
+    }
+
     // -----------------------------------------------------------------------
-    // Network Actions (Sample Packet & Multi-PDF Upload Audit)
+    // Network Actions
     // -----------------------------------------------------------------------
     async function runSampleAudit(scenario = "trapped") {
       if (state.abortController) state.abortController.abort();
       state.lastAction = () => runSampleAudit(scenario);
       state.abortController = new AbortController();
       state.simulatedResolvedIds.clear();
+      setTriggerButtonsBusy(true);
 
       setPipelineLoading(
         scenario === "clean"
-          ? "Running deterministic UCP 600 audit on Clean Reference Packet..."
-          : "Extracting & auditing Pune Export Sample Packet (4 PDFs)..."
+          ? "Running deterministic UCP 600 audit on Clean Reference Packet…"
+          : "Extracting & auditing Pune Export Sample Packet (4 PDFs)…"
       );
 
       try {
-        // Brief step staging so the 3-stage progression is visible and legible
         const res = await fetch(`/api/sample-packet?scenario=${encodeURIComponent(scenario)}`, {
           signal: state.abortController.signal,
         });
@@ -1396,15 +1651,14 @@
           const errBody = await res.json().catch(() => ({}));
           throw new Error(errBody.detail || `Server responded with HTTP ${res.status}`);
         }
-        setStageState(1, "done");
-        setStageState(2, "running");
         const payload = await res.json();
 
         state.report = payload.audit_report;
-        setPipelineComplete(state.report);
+        await completePipelineSmoothly(state.report);
         renderReport();
         activateTab("redlines");
       } catch (err) {
+        setTriggerButtonsBusy(false);
         if (err.name === "AbortError") {
           $("pipeline-status-text").textContent = "Audit cancelled.";
           $("cancel-audit-btn").classList.add("hidden");
@@ -1424,8 +1678,9 @@
       state.lastAction = () => runUploadedAudit();
       state.abortController = new AbortController();
       state.simulatedResolvedIds.clear();
+      setTriggerButtonsBusy(true);
 
-      setPipelineLoading(`Uploading ${state.selectedFiles.length} PDF(s) to Gemini 4 extraction layer...`);
+      setPipelineLoading(`Uploading ${state.selectedFiles.length} PDF(s) to Gemini 4 extraction layer…`);
       const formData = new FormData();
       for (const file of state.selectedFiles) {
         formData.append("files", file, file.name);
@@ -1441,15 +1696,14 @@
           const errBody = await res.json().catch(() => ({}));
           throw new Error(errBody.detail || `Audit request failed with HTTP ${res.status}`);
         }
-        setStageState(1, "done");
-        setStageState(2, "running");
         const report = await res.json();
 
         state.report = report;
-        setPipelineComplete(state.report);
+        await completePipelineSmoothly(state.report);
         renderReport();
         activateTab("redlines");
       } catch (err) {
+        setTriggerButtonsBusy(false);
         if (err.name === "AbortError") {
           $("pipeline-status-text").textContent = "Upload audit cancelled.";
           $("cancel-audit-btn").classList.add("hidden");
@@ -1464,36 +1718,31 @@
     }
 
     async function copyWithFeedback(buttonEl, text, originalLabel) {
+      if (!buttonEl.dataset.lockedWidth && buttonEl.offsetWidth > 0) {
+        buttonEl.style.minWidth = `${buttonEl.offsetWidth}px`;
+        buttonEl.dataset.lockedWidth = "true";
+      }
       try {
         await navigator.clipboard.writeText(text);
-        buttonEl.textContent = "Copied to Clipboard";
+        buttonEl.textContent = "Copied ✓";
         setTimeout(() => {
           buttonEl.textContent = originalLabel;
         }, 1800);
       } catch {
-        buttonEl.textContent = "Select & Copy Manually";
+        buttonEl.textContent = "Copy Manually";
         setTimeout(() => {
           buttonEl.textContent = originalLabel;
         }, 2000);
       }
     }
 
-    // -----------------------------------------------------------------------
-    // Event Wiring
-    // -----------------------------------------------------------------------
     document.addEventListener("DOMContentLoaded", () => {
       loadHealth();
+      // Pre-load realistic Pune sample packet immediately so visitors experience a live workbench on arrival
+      runSampleAudit("trapped");
 
       const dropzone = $("dropzone");
       const fileInput = $("file-input");
-
-      dropzone.addEventListener("click", () => fileInput.click());
-      dropzone.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          fileInput.click();
-        }
-      });
 
       fileInput.addEventListener("change", (e) => {
         addFiles(e.target.files);
