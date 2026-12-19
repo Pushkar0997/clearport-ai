@@ -104,9 +104,9 @@ def _connect() -> Iterator[sqlite3.Connection]:
     """Open an isolated SQLite connection, committing on success and always closing on exit."""
     db_path = get_db_path()
     conn = sqlite3.connect(str(db_path), timeout=10.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
     try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
         yield conn
         conn.commit()
     except Exception:
@@ -515,7 +515,7 @@ def list_user_audits(user_id: str) -> list[SavedAuditSummary]:
                 SELECT id, label, lc_number, status, discrepancy_count, exposure_usd, created_at_utc
                 FROM saved_audits
                 WHERE user_id = ?
-                ORDER BY created_at_utc DESC
+                ORDER BY created_at_utc DESC, rowid DESC
                 LIMIT ?
                 """,
                 (user_id, MAX_SAVED_AUDITS_PER_USER),
@@ -569,3 +569,52 @@ def delete_user_audit(user_id: str, audit_id: str) -> None:
             conn.commit()
             if cur.rowcount == 0:
                 raise NotFoundError("Saved audit not found.")
+
+
+def export_user_workspace(user_id: str) -> tuple[UserProfile, list[SavedAuditDetail]]:
+    """Export all personal profile data and saved audits for `user_id` (DPDP / GDPR portability)."""
+    init_auth_db()
+    with _DB_LOCK:
+        with _connect() as conn:
+            user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            if user_row is None:
+                raise NotFoundError("Account not found.")
+            audit_rows = conn.execute(
+                """
+                SELECT * FROM saved_audits
+                WHERE user_id = ?
+                ORDER BY created_at_utc DESC, rowid DESC
+                LIMIT ?
+                """,
+                (user_id, MAX_SAVED_AUDITS_PER_USER),
+            ).fetchall()
+            audits = [
+                SavedAuditDetail(
+                    id=r["id"],
+                    label=r["label"],
+                    lc_number=r["lc_number"],
+                    status=r["status"],
+                    discrepancy_count=int(r["discrepancy_count"]),
+                    exposure_usd=Decimal(str(r["exposure_usd"])),
+                    created_at_utc=r["created_at_utc"],
+                    report=AuditReport.model_validate_json(r["report_json"]),
+                )
+                for r in audit_rows
+            ]
+            return _row_to_profile(user_row), audits
+
+
+def delete_user_account(user_id: str) -> None:
+    """Permanently delete a non-demo user account, active sessions, and saved audits (right to erasure)."""
+    init_auth_db()
+    with _DB_LOCK:
+        with _connect() as conn:
+            row = conn.execute("SELECT is_demo FROM users WHERE id = ?", (user_id,)).fetchone()
+            if row is None:
+                raise NotFoundError("Account not found.")
+            if bool(row["is_demo"]):
+                raise AuthError(
+                    "The shared Sahyadri Exports demo workspace cannot be deleted. Sign out or create a personal account to test erasure."
+                )
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()

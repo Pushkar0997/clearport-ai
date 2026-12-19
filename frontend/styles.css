@@ -2,6 +2,7 @@
 
 :root {
   color-scheme: light;
+  interpolate-size: allow-keywords;
   --ocean-deep: #061529;
   --ocean-navy: #0A2540;
   --brand-blue: #0066E5;
@@ -361,6 +362,69 @@ dialog.copilot-dialog[open] {
   background-color: #FEF2F2 !important;
   border-color: #DC2626 !important;
   color: #B91C1C !important;
+}
+
+dialog.copilot-dialog.is-dragover {
+  outline: 2px dashed var(--brand-blue);
+  outline-offset: -6px;
+}
+
+/* Native <details> Expandable 7-Stage Lifecycle Accordion (Modern Web Guidance) */
+.stage-accordion-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  transition: border-color 150ms var(--ease-out);
+}
+.stage-accordion-card[open] {
+  border-color: #93C5FD;
+}
+.stage-accordion-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  cursor: pointer;
+  min-height: 64px;
+  transition: background-color 140ms ease;
+}
+.stage-accordion-summary::-webkit-details-marker {
+  display: none;
+}
+@media (hover: hover) {
+  .stage-accordion-summary:hover {
+    background-color: var(--canvas);
+  }
+}
+.stage-chevron {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex-shrink: 0;
+  color: #475569;
+  transform: rotate(-90deg);
+  transition: transform 200ms var(--ease-out), color 140ms ease;
+}
+.stage-accordion-card[open] > .stage-accordion-summary .stage-chevron {
+  transform: rotate(0deg);
+  color: var(--brand-blue);
+}
+.stage-accordion-card::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.stage-accordion-card:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stage-accordion-card::details-content {
+    transition: block-size 240ms var(--ease-out), content-visibility 240ms var(--ease-out);
+    transition-behavior: allow-discrete;
+  }
 }
 
 .dark-inputs {

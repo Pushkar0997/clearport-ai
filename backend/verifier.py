@@ -24,7 +24,7 @@ from backend.schemas import (
     RuleEvaluation,
 )
 
-# Declarative single-source-of-truth catalog for all 20 atomic deterministic checks.
+# Declarative single-source-of-truth catalog for all 22 atomic deterministic checks.
 RULE_CATALOG: list[RuleDefinition] = [
     RuleDefinition(
         id="DOC-001",
@@ -35,6 +35,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="all(doc is not None for doc in [lc, invoice, packing_list, bill_of_lading])",
         description="Ensures LC, Commercial Invoice, Packing List, and Ocean B/L are all present before issuing CLEAR.",
         action_owner="Exporter Documentation Team",
+        lifecycle_stage=1,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-001",
@@ -45,6 +47,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="bl.shipped_on_board_date <= lc.latest_shipment_date",
         description="Detects Bill of Lading on-board dates later than LC Field 44C Latest Date of Shipment.",
         action_owner="Applicant / Issuing Bank",
+        lifecycle_stage=4,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-002",
@@ -55,6 +59,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="invoice.invoice_date <= lc.expiry_date and bl.shipped_on_board_date <= lc.expiry_date",
         description="Flags any core document dated past LC Field 31D expiry date.",
         action_owner="Applicant / Issuing Bank",
+        lifecycle_stage=7,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-003",
@@ -65,6 +71,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="audit_date <= min(bl.shipped_on_board_date + lc.presentation_days, lc.expiry_date)",
         description="Computes exact banking presentation cutoff (default 21 calendar days post-shipment capped by expiry).",
         action_owner="Applicant / Issuing Bank",
+        lifecycle_stage=7,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-003W",
@@ -75,6 +83,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="(presentation_deadline - audit_date).days > 3",
         description="Warns export desks when fewer than 4 calendar days remain before the credit turns stale.",
         action_owner="Exporter Documentation Team",
+        lifecycle_stage=7,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-004A",
@@ -85,6 +95,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="invoice.currency.upper() == lc.currency.upper()",
         description="Requires exact ISO 4217 currency parity between Commercial Invoice and Letter of Credit.",
         action_owner="Exporter Documentation Team",
+        lifecycle_stage=1,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-004B",
@@ -95,6 +107,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="Decimal(invoice.total_amount) <= quantize(Decimal(lc.max_amount) * (1 + lc.tolerance_pct / 100), 0.01)",
         description="Prevents overdrawing beyond Field 32B amount plus Field 39A tolerance using exact Decimal math.",
         action_owner="Exporter Documentation Team",
+        lifecycle_stage=7,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-005",
@@ -105,16 +119,20 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="missing_spec_clauses(lc.goods_description, invoice.goods_description) == []",
         description="Verifies all grades, standards, and process tokens (e.g. EN24, Heat Treated) appear on the Invoice.",
         action_owner="Exporter Documentation Team",
+        lifecycle_stage=2,
+        regulation_body="ICC UCP 600 / ISBP 821",
     ),
     RuleDefinition(
         id="UCP-006A",
         category="UCP 600",
-        standard_ref="UCP 600 Art. 14(d)",
+        standard_ref="UCP 600 Art. 14(d) & IMO SOLAS VGM",
         title="Gross Weight Parity (Packing List vs. B/L)",
         severity="HIGH",
         formula="Decimal(packing_list.gross_weight_kg) == Decimal(bl.gross_weight_kg)",
-        description="Catches VGM / weighbridge gross weight mismatches between Packing List and Ocean Bill of Lading.",
+        description="Catches SOLAS VGM / weighbridge gross weight mismatches between Packing List and Ocean Bill of Lading.",
         action_owner="Freight Forwarder / Shipping Line",
+        lifecycle_stage=4,
+        regulation_body="ICC UCP 600 / IMO SOLAS",
     ),
     RuleDefinition(
         id="UCP-006B",
@@ -125,6 +143,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="packing_list.total_packages == bl.total_packages",
         description="Verifies identical crate/carton tally between Packing List and carrier Bill of Lading.",
         action_owner="Freight Forwarder / Shipping Line",
+        lifecycle_stage=4,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-006C",
@@ -135,6 +155,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="inv.gross == pl.gross and inv.net == pl.net",
         description="Ensures Commercial Invoice and Packing List declare identical Gross and Net kilogram weights.",
         action_owner="Exporter Documentation Team",
+        lifecycle_stage=2,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-006D",
@@ -145,6 +167,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="doc.net_weight_kg <= doc.gross_weight_kg",
         description="Prevents transposed Net/Gross weight submissions that trigger automatic customs holds.",
         action_owner="Exporter Documentation Team",
+        lifecycle_stage=2,
+        regulation_body="ICC ISBP 821 / CBIC",
     ),
     RuleDefinition(
         id="UCP-007A",
@@ -155,6 +179,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="normalize_port(lc.port_of_loading) == normalize_port(bl.port_of_loading)",
         description="Matches UN/LOCODE and Indian port aliases (e.g. JNPT == INNSA == Nhava Sheva).",
         action_owner="Freight Forwarder / Shipping Line",
+        lifecycle_stage=4,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-007B",
@@ -165,6 +191,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="normalize_port(lc.port_of_discharge) == normalize_port(bl.port_of_discharge)",
         description="Matches destination port UN/LOCODE aliases between LC Field 44F and Bill of Lading.",
         action_owner="Freight Forwarder / Shipping Line",
+        lifecycle_stage=6,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="UCP-007C",
@@ -175,6 +203,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="code(lc.incoterm) == code(inv.incoterm) and place(lc.incoterm) == place(inv.incoterm)",
         description="Detects both trade-term conflicts (CIF vs FOB) and named-place conflicts (Rotterdam vs Hamburg).",
         action_owner="Exporter Documentation Team",
+        lifecycle_stage=5,
+        regulation_body="ICC Incoterms 2020",
     ),
     RuleDefinition(
         id="UCP-007D",
@@ -185,6 +215,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="not (code(lc.incoterm) in PREPAID_TERMS and 'COLLECT' in bl.freight_terms)",
         description="Flags CIF/CFR/CIP/CPT/DAP/DDP shipments illegally paired with FREIGHT COLLECT Bills of Lading.",
         action_owner="Freight Forwarder / Shipping Line",
+        lifecycle_stage=5,
+        regulation_body="ICC Incoterms 2020",
     ),
     RuleDefinition(
         id="UCP-007E",
@@ -195,6 +227,20 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="bl.clean_on_board is True",
         description="Rejects claused/unclean transport documents bearing defective-cargo or packaging notations.",
         action_owner="Freight Forwarder / Shipping Line",
+        lifecycle_stage=4,
+        regulation_body="ICC UCP 600",
+    ),
+    RuleDefinition(
+        id="UCP-008",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 14(d) & Field 47A",
+        title="Invoice LC Reference Number Parity",
+        severity="HIGH",
+        formula="norm(invoice.lc_number_ref) == norm(lc.lc_number)",
+        description="Verifies that the Letter of Credit reference quoted on the Commercial Invoice matches LC Field 20.",
+        action_owner="Exporter Documentation Team",
+        lifecycle_stage=1,
+        regulation_body="ICC UCP 600",
     ),
     RuleDefinition(
         id="IND-001A",
@@ -205,6 +251,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="all(len(digits_only(code)) == 8 for code in [lc.hs, inv.hs, pl.hs])",
         description="Enforces mandatory 8-digit Indian Customs Tariff HS length prior to Shipping Bill generation.",
         action_owner="Customs House Agent (CHA)",
+        lifecycle_stage=3,
+        regulation_body="CBIC ICEGATE",
     ),
     RuleDefinition(
         id="IND-001",
@@ -215,6 +263,8 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="len({digits_only(lc.hs), digits_only(inv.hs), digits_only(pl.hs)}) <= 1",
         description="Stops tariff classification mismatches across LC, Invoice, and Packing List that freeze RoDTEP scrolls.",
         action_owner="Customs House Agent (CHA)",
+        lifecycle_stage=3,
+        regulation_body="CBIC ICEGATE / DGFT",
     ),
     RuleDefinition(
         id="IND-002",
@@ -225,6 +275,20 @@ RULE_CATALOG: list[RuleDefinition] = [
         formula="invoice.rodtep_declaration_present is True",
         description="Guards against forfeiting ~1.0% Ch. 84 RoDTEP duty remission due to omitted Invoice footer declaration.",
         action_owner="Customs House Agent (CHA)",
+        lifecycle_stage=3,
+        regulation_body="DGFT FTP 2023",
+    ),
+    RuleDefinition(
+        id="IND-003",
+        category="ICEGATE / DGFT",
+        standard_ref="DGFT SCOMET Export Control List",
+        title="SCOMET Dual-Use & Restricted Goods Screen",
+        severity="CRITICAL",
+        formula="not matches_scomet_control_triggers(goods_descriptions, hs_codes)",
+        description="Screens cargo descriptions and HS chapter prefixes for dual-use/munitions items requiring a DGFT SCOMET license prior to Shipping Bill filing.",
+        action_owner="Customs House Agent (CHA)",
+        lifecycle_stage=3,
+        regulation_body="DGFT SCOMET / FTDR Act",
     ),
 ]
 
@@ -266,6 +330,8 @@ def _build_rule_evaluations(
             return "Requires Commercial Invoice or Packing List."
         if rule_id == "UCP-007E" and not bl:
             return "Requires Bill of Lading."
+        if rule_id == "UCP-008" and not (lc and inv and (inv.lc_number_ref or "").strip()):
+            return "Skipped: Invoice does not include an explicit lc_number_ref field."
         hs_count = sum(bool(x) for x in [lc and lc.hs_code, inv and inv.hs_code, pl and pl.hs_code])
         if rule_id == "IND-001A" and hs_count < 1:
             return "No ITC-HS codes present in bundle."
@@ -273,6 +339,8 @@ def _build_rule_evaluations(
             return "Requires at least 2 documents with ITC-HS codes for cross-document parity."
         if rule_id == "IND-002" and not inv:
             return "Requires Commercial Invoice."
+        if rule_id == "IND-003" and not any((lc, inv, pl, bl)):
+            return "Requires at least one trade document to screen goods."
         return None
 
     evaluations: list[RuleEvaluation] = []
@@ -292,6 +360,8 @@ def _build_rule_evaluations(
                     formula=rule.formula,
                     status="FAIL",
                     detail=f"Found: {d.found_value} (Expected: {d.expected_value})",
+                    lifecycle_stage=rule.lifecycle_stage,
+                    regulation_body=rule.regulation_body,
                 )
             )
             continue
@@ -308,6 +378,8 @@ def _build_rule_evaluations(
                     formula=rule.formula,
                     status="SKIPPED",
                     detail=skip_reason,
+                    lifecycle_stage=rule.lifecycle_stage,
+                    regulation_body=rule.regulation_body,
                 )
             )
             continue
@@ -328,8 +400,12 @@ def _build_rule_evaluations(
             pass_detail = f"Incoterm {lc.incoterm} consistent with B/L '{bl.freight_terms}'."
         elif rule.id == "UCP-007E" and bl:
             pass_detail = f"B/L {bl.bl_number} verified Clean On Board."
+        elif rule.id == "UCP-008" and lc and inv:
+            pass_detail = f"Invoice LC reference '{inv.lc_number_ref}' matches LC '{lc.lc_number}'."
         elif rule.id == "IND-002" and inv:
             pass_detail = "Mandatory DGFT RoDTEP claim statement present on Invoice."
+        elif rule.id == "IND-003":
+            pass_detail = "No SCOMET dual-use or munitions export-control triggers detected."
 
         evaluations.append(
             RuleEvaluation(
@@ -341,6 +417,8 @@ def _build_rule_evaluations(
                 formula=rule.formula,
                 status="PASS",
                 detail=pass_detail,
+                lifecycle_stage=rule.lifecycle_stage,
+                regulation_body=rule.regulation_body,
             )
         )
 
@@ -378,6 +456,28 @@ PORT_ALIASES: dict[str, str] = {
 }
 
 PREPAID_INCOTERMS = {"CIF", "CFR", "CIP", "CPT", "DAP", "DPU", "DDP"}
+
+SCOMET_NEGATION_PATTERN = re.compile(
+    r"\b(?:non[\-\s]?|not\s+(?:covered\s+under\s+|under\s+|subject\s+to\s+|a\s+)?|no\s+)"
+    r"(?:scomet(?:\s+(?:item|list|category|controlled|goods|restricted))?|explosive|munitions|ammunition|dual[\-\s]?use\s+military)\b",
+    re.IGNORECASE,
+)
+SCOMET_CONTROL_PATTERN = re.compile(
+    r"\b(munitions|ammunition|missile|uranium|plutonium|explosive|warhead|rocket\s+propellant|"
+    r"nerve\s+agent|sarin|mustard\s+gas|scomet\s+(?:item|list|category|controlled|goods|restricted)|"
+    r"dual[\-\s]?use\s+military|night\s+vision\s+rifle)\b",
+    re.IGNORECASE,
+)
+LC_REF_PREFIX_PATTERN = re.compile(
+    r"^\s*(?:irrevocable\s+)?(?:documentary\s+)?(?:l/?c|letter\s+of\s+credit|credit|dc)\s*(?:no\.?|number|num\.?|ref\.?|#)?\s*[:\-]?\s*",
+    re.IGNORECASE,
+)
+
+
+def _normalize_ref_token(raw: str) -> str:
+    """Normalize LC/document reference tokens ignoring prefixes like 'LC No.', case, and punctuation."""
+    stripped = LC_REF_PREFIX_PATTERN.sub("", raw or "")
+    return re.sub(r"[^A-Za-z0-9]", "", stripped).upper()
 
 COMMON_STOPWORDS = {
     "and",
@@ -1181,6 +1281,82 @@ def verify_bundle(
                 ),
                 action_owner="Customs House Agent (CHA)",
                 estimated_cost_impact_usd=rodtep_at_risk_usd,
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # Rule UCP-008: Invoice LC Reference Consistency (Field 47A / Art. 14(d))
+    # ------------------------------------------------------------------
+    if lc and inv and (inv.lc_number_ref or "").strip():
+        if _normalize_ref_token(inv.lc_number_ref) != _normalize_ref_token(lc.lc_number):
+            discrepancies.append(
+                Discrepancy(
+                    id="UCP-008",
+                    severity="HIGH",
+                    rule_ref="UCP 600 Art. 14(d) & Field 47A — Invoice LC Reference Mismatch",
+                    title="Commercial Invoice Quotes Wrong Letter of Credit Number",
+                    explanation=(
+                        f"Commercial Invoice {inv.invoice_number} references LC '{inv.lc_number_ref}', "
+                        f"which conflicts with LC Field 20 number '{lc.lc_number}'. Banks reject "
+                        f"documents quoting an incorrect credit reference."
+                    ),
+                    source_docs=["Letter of Credit", "Commercial Invoice"],
+                    expected_value=lc.lc_number,
+                    found_value=inv.lc_number_ref,
+                    recommended_fix=(
+                        f"Update Commercial Invoice {inv.invoice_number} to quote exact LC No. "
+                        f"'{lc.lc_number}' before bank submission."
+                    ),
+                    action_owner="Exporter Documentation Team",
+                    estimated_cost_impact_usd=BANK_DISCREPANCY_FEE_PER_ISSUE_USD,
+                )
+            )
+
+    # ------------------------------------------------------------------
+    # Rule IND-003: DGFT SCOMET Dual-Use & Restricted Goods Compliance Screen
+    # ------------------------------------------------------------------
+    scomet_hits: list[str] = []
+    scomet_docs: list[str] = []
+    for doc_lbl, desc_txt, hs_txt in [
+        ("Letter of Credit", lc.goods_description if lc else "", lc.hs_code if lc else ""),
+        ("Commercial Invoice", inv.goods_description if inv else "", inv.hs_code if inv else ""),
+        ("Packing List", pl.goods_description if pl else "", pl.hs_code if pl else ""),
+        ("Bill of Lading", bl.goods_description if bl else "", ""),
+    ]:
+        doc_matched = False
+        digits = _normalize_hs(hs_txt)
+        if digits.startswith("93"):
+            scomet_hits.append(f"{doc_lbl} HS Chapter 93 ({hs_txt})")
+            doc_matched = True
+        sanitized_desc = SCOMET_NEGATION_PATTERN.sub(" ", desc_txt or "")
+        match = SCOMET_CONTROL_PATTERN.search(sanitized_desc)
+        if match:
+            scomet_hits.append(f"{doc_lbl} keyword '{match.group(0)}'")
+            doc_matched = True
+        if doc_matched and doc_lbl not in scomet_docs:
+            scomet_docs.append(doc_lbl)
+
+    if scomet_hits:
+        discrepancies.append(
+            Discrepancy(
+                id="IND-003",
+                severity="CRITICAL",
+                rule_ref="DGFT SCOMET Export Control List (FTDR Act 1992)",
+                title="Potential SCOMET / Dual-Use Export Control Authorization Required",
+                explanation=(
+                    f"Deterministic export-control screening detected restricted/dual-use indicators "
+                    f"({'; '.join(scomet_hits)}). Exporting SCOMET-listed items without a prior DGFT "
+                    f"authorization causes immediate customs seizure and FTDR Act penalties."
+                ),
+                source_docs=scomet_docs,
+                expected_value="Verified non-SCOMET classification or active DGFT SCOMET Export License",
+                found_value="; ".join(scomet_hits),
+                recommended_fix=(
+                    "Halt Shipping Bill filing and verify exact SCOMET category & EUC (End-User Certificate) "
+                    "requirements with your licensed CHA and DGFT before port gate-in."
+                ),
+                action_owner="Customs House Agent (CHA)",
+                estimated_cost_impact_usd=BANK_DISCREPANCY_FEE_PER_ISSUE_USD,
             )
         )
 

@@ -309,17 +309,30 @@ def test_fastapi_health_and_sample_packet_endpoints(monkeypatch: pytest.MonkeyPa
     # Single-source-of-truth rule catalog and sample packet SHA-256 digests
     rules_resp = client.get("/api/rules")
     assert rules_resp.status_code == 200
+    assert rules_resp.headers.get("x-content-type-options") == "nosniff"
+    assert rules_resp.headers.get("x-frame-options") == "SAMEORIGIN"
     rules_data = rules_resp.json()
-    assert rules_data["count"] == 20
+    assert rules_data["count"] == 22
     rule_ids = {r["id"] for r in rules_data["rules"]}
-    assert {"UCP-001", "UCP-004B", "UCP-005", "UCP-006A", "UCP-007E", "IND-001", "IND-002"}.issubset(rule_ids)
+    assert {
+        "UCP-001",
+        "UCP-004B",
+        "UCP-005",
+        "UCP-006A",
+        "UCP-007E",
+        "UCP-008",
+        "IND-001",
+        "IND-002",
+        "IND-003",
+    }.issubset(rule_ids)
+    assert all(1 <= int(r["lifecycle_stage"]) <= 7 for r in rules_data["rules"])
 
     digests = body["packet_metadata"]["document_digests"]
     assert len(digests) == 4
     assert all(len(d["sha256"]) == 64 and d["size_bytes"] > 1000 for d in digests)
-    assert report["rules_checked"] >= 18
+    assert report["rules_checked"] >= 20
     assert report["rules_passed"] == report["rules_checked"] - report["discrepancy_count"]
-    assert len(report["rule_evaluations"]) == 20
+    assert len(report["rule_evaluations"]) == 22
 
     # Live deterministic verify-bundle endpoint (cent-level boundary test, 0 LLM calls)
     clean_bundle = get_sample_clean_bundle()
@@ -979,6 +992,250 @@ def test_copilot_chat_live_contract_envelope_grounding_and_transient_propagation
         json={"message": "Hello", "user_role": "buyer"},
     )
     assert r429.status_code == 429
+
+
+def test_new_regulatory_rules_ucp008_and_scomet_ind003() -> None:
+    """Verify UCP-008 LC reference consistency and IND-003 DGFT SCOMET dual-use screening."""
+    clean = get_sample_clean_bundle()
+    assert clean.commercial_invoice is not None
+    assert clean.letter_of_credit is not None
+    assert clean.packing_list is not None
+
+    # Common prefix like "LC No. DB-DE-LC-2026-88412" must NOT false-positive on UCP-008
+    prefixed_ref = clean.model_copy(
+        update={
+            "commercial_invoice": clean.commercial_invoice.model_copy(
+                update={"lc_number_ref": "LC No. DB-DE-LC-2026-88412"}
+            )
+        }
+    )
+    assert verify_bundle(prefixed_ref, audit_date=date(2026, 12, 18)).status == "CLEAR"
+
+    # Wrong LC number reference on Commercial Invoice triggers HIGH UCP-008
+    wrong_ref = clean.model_copy(
+        update={
+            "commercial_invoice": clean.commercial_invoice.model_copy(
+                update={"lc_number_ref": "DB-DE-LC-2026-99999"}
+            )
+        }
+    )
+    ref_report = verify_bundle(wrong_ref, audit_date=date(2026, 12, 18))
+    assert any(d.id == "UCP-008" and d.severity == "HIGH" for d in ref_report.discrepancies)
+
+    # Negative declarations ("Non-SCOMET", "Not covered under SCOMET", "Non-explosive") MUST stay CLEAR
+    non_scomet = clean.model_copy(
+        update={
+            "letter_of_credit": clean.letter_of_credit.model_copy(
+                update={"goods_description": "CNC Machined Alloy Steel Drive Shafts — Grade EN24, Heat Treated (Non-SCOMET, Non-explosive)"}
+            ),
+            "commercial_invoice": clean.commercial_invoice.model_copy(
+                update={"goods_description": "CNC Machined Alloy Steel Drive Shafts — Grade EN24, Heat Treated (Not covered under SCOMET, Non-explosive)"}
+            ),
+        }
+    )
+    assert verify_bundle(non_scomet, audit_date=date(2026, 12, 18)).status == "CLEAR"
+
+    # HS Chapter 93 on Packing List independently triggers CRITICAL IND-003 with accurate source_docs
+    ch93_pl = clean.model_copy(
+        update={
+            "packing_list": clean.packing_list.model_copy(update={"hs_code": "9306.90.00"})
+        }
+    )
+    ch93_report = verify_bundle(ch93_pl, audit_date=date(2026, 12, 18))
+    ind003 = next((d for d in ch93_report.discrepancies if d.id == "IND-003"), None)
+    assert ind003 is not None and ind003.severity == "CRITICAL"
+    assert ind003.source_docs == ["Packing List"]
+
+    # Explicit munitions keyword independently triggers CRITICAL IND-003
+    munitions_inv = clean.model_copy(
+        update={
+            "commercial_invoice": clean.commercial_invoice.model_copy(
+                update={"goods_description": "Precision missile guidance propellant valve"}
+            )
+        }
+    )
+    mun_report = verify_bundle(munitions_inv, audit_date=date(2026, 12, 18))
+    assert mun_report.status == "REJECT_RISK"
+    assert any(d.id == "IND-003" and d.severity == "CRITICAL" for d in mun_report.discrepancies)
+
+
+def test_dpdp_workspace_export_account_erasure_and_demo_protection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify 5th banker ICP, DPDP/GDPR JSON data export, account deletion + cookie clear, and Demo 403 lock."""
+    import backend.auth as auth_mod
+
+    db_file = tmp_path / "clearport_dpdp.db"
+    monkeypatch.setenv("CLEARPORT_DB_PATH", str(db_file))
+    auth_mod._INITIALIZED_PATHS.clear()
+    auth_mod.init_auth_db()
+
+    client = TestClient(app)
+    assert client.get("/api/auth/me").headers.get("cache-control") == "no-store"
+    assert client.get("/api/workspace/export").status_code == 401
+    assert client.delete("/api/auth/account").status_code == 401
+
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Meera Nair",
+            "email": "meera@tradebank.in",
+            "password": "BankerPassword2026!",
+            "company_name": "Indus Trade Finance Bank",
+            "trade_role": "banker",
+        },
+    )
+    assert reg.status_code == 201
+    assert reg.json()["user"]["trade_role"] == "banker"
+
+    report = verify_bundle(get_sample_clean_bundle(), audit_date=date(2026, 12, 18))
+    assert (
+        client.post(
+            "/api/workspace/audits",
+            json={"label": "Banker Check 01", "report": report.model_dump(mode="json")},
+        ).status_code
+        == 201
+    )
+
+    exp = client.get("/api/workspace/export")
+    assert exp.status_code == 200
+    assert exp.headers.get("cache-control") == "no-store"
+    exp_body = exp.json()
+    assert exp_body["profile"]["email"] == "meera@tradebank.in"
+    assert len(exp_body["saved_audits"]) == 1
+    assert "password_hash" not in exp.text
+
+    # Right to erasure deletes account + sessions + saved audits AND clears browser cookie
+    del_resp = client.delete("/api/auth/account")
+    assert del_resp.status_code == 204
+    assert "clearport_session=" in del_resp.headers.get("set-cookie", "")
+    assert client.get("/api/auth/me").json()["authenticated"] is False
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"email": "meera@tradebank.in", "password": "BankerPassword2026!"},
+        ).status_code
+        == 401
+    )
+
+    # Shared demo account cannot be erased (HTTP 403)
+    demo_client = TestClient(app)
+    assert demo_client.post("/api/auth/demo-login").status_code == 200
+    assert demo_client.delete("/api/auth/account").status_code == 403
+
+
+def test_copilot_multimodal_upload_magic_bytes_offline_and_live_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify POST /api/copilot/chat-upload validates PDF/PNG/JPEG/WebP magic bytes, bounds, and 3000-char history."""
+    import json
+
+    import backend.copilot as copilot_mod
+
+    client = TestClient(app)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    # Multi-turn Copilot accepts >1500 char assistant history cleanly (up to 3000 chars)
+    long_hist = client.post(
+        "/api/copilot/chat",
+        json={
+            "message": "Follow up question",
+            "user_role": "seller",
+            "history": [{"role": "assistant", "content": "A" * 2400}],
+        },
+    )
+    assert long_hist.status_code == 200
+
+    # Spoofed extension / empty file / >3 files / malformed JSON rejected cleanly with HTTP 400
+    assert (
+        client.post(
+            "/api/copilot/chat-upload",
+            data={"message": "Check", "payload_json": '{"user_role":"seller"}'},
+            files=[("files", ("fake.pdf", b"NOT_A_PDF_HEADER", "application/pdf"))],
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/copilot/chat-upload",
+            data={"message": "Check", "payload_json": "{}"},
+            files=[("files", ("empty.pdf", b"", "application/pdf"))],
+        ).status_code
+        == 400
+    )
+    valid_pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF"
+    assert (
+        client.post(
+            "/api/copilot/chat-upload",
+            data={"message": "Check", "payload_json": "{bad-json"},
+            files=[("files", ("doc.pdf", valid_pdf, "application/pdf"))],
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/copilot/chat-upload",
+            data={"message": "Check", "payload_json": "{}"},
+            files=[("files", (f"d{i}.pdf", valid_pdf, "application/pdf")) for i in range(4)],
+        ).status_code
+        == 400
+    )
+
+    # Valid PDF + PNG + JPEG + WebP magic bytes work cleanly in offline mode
+    valid_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    valid_jpg = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+    valid_webp = b"RIFF\x24\x00\x00\x00WEBP" + b"\x00" * 24
+    ok_off = client.post(
+        "/api/copilot/chat-upload",
+        data={"message": "Check invoice compliance", "payload_json": '{"user_role":"cha"}'},
+        files=[
+            ("files", ("invoice.pdf", valid_pdf, "application/pdf")),
+            ("files", ("seal_photo.jpg", valid_jpg, "image/jpeg")),
+            ("files", ("crate.webp", valid_webp, "image/webp")),
+        ],
+    )
+    assert ok_off.status_code == 200
+    off_body = ok_off.json()
+    assert off_body["attached_files"] == ["invoice.pdf", "seal_photo.jpg", "crate.webp"]
+    assert "invoice.pdf" in off_body["reply"]
+
+    # Live multimodal Interactions API path sends document + image blocks safely
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-for-upload")
+    captured: dict[str, object] = {}
+
+    def _fake_multimodal(**kwargs: object) -> tuple[object, str, bool]:
+        captured.update(kwargs)
+        return (
+            SimpleNamespace(
+                output_text=json.dumps(
+                    {
+                        "reply": "Invoice PDF inspected: add the verbatim DGFT RoDTEP clause before LEO.",
+                        "suggested_actions": [{"label": "Open Audit", "route": "/workbench", "tab": "reaudit"}],
+                        "follow_up_questions": ["Should I run the full 22-rule audit?"],
+                    }
+                ),
+                steps=[],
+            ),
+            "gemini-4-neon",
+            False,
+        )
+
+    monkeypatch.setattr(copilot_mod, "call_gemini_interaction_with_retry", _fake_multimodal)
+    ok_live = client.post(
+        "/api/copilot/chat-upload",
+        data={"message": "", "payload_json": '{"user_role":"banker"}'},
+        files=[
+            ("files", ("lc_scan.pdf", valid_pdf, "application/pdf")),
+            ("files", ("crate.png", valid_png, "image/png")),
+        ],
+    )
+    assert ok_live.status_code == 200
+    live_body = ok_live.json()
+    assert live_body["attached_files"] == ["lc_scan.pdf", "crate.png"]
+    blocks = captured["input_payload"]
+    assert isinstance(blocks, list)
+    assert any(isinstance(b, dict) and b.get("type") == "document" and b.get("mime_type") == "application/pdf" for b in blocks)
+    assert any(isinstance(b, dict) and b.get("type") == "image" and b.get("mime_type") == "image/png" for b in blocks)
 
 
 

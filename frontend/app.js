@@ -7,9 +7,9 @@
  *   ocean navy #0A2540 + ocean blue #0066E5 + semantic emerald #047857):
  *   1. `/`           — Overview (full-bleed blue-hour port hero + elevated live shipment card,
  *                      interactive Seller/Buyer Bento, 3-step walkthrough, live computed savings)
- *   2. `/tracker`    — End-to-End 6-Stage Shipment Lifecycle Tracker for Sellers & Buyers
- *                      (Contract & LC -> Document Check -> Origin Port -> Ocean Transit ->
- *                      Destination Port -> Bank Payment & Savings) with shared action checklist
+ *   2. `/tracker`    — End-to-End Expandable 7-Stage Factory-to-Bank Shipment Lifecycle Tracker for All 5 ICPs
+ *                      (Contract & LC -> Factory Dispatch -> Indian Customs -> Origin Port & B/L ->
+ *                      Ocean Transit -> Destination Customs -> Bank Settlement & RBI EDPMS)
  *   3. `/workbench`  — Document Audit (PDF upload, live Gemini extraction, inline Fix & Re-Verify
  *                      via POST /api/reaudit, inline PDF viewer, Bank-Ready PDF Report download,
  *                      and owner-grouped Amendment Email)
@@ -20,6 +20,7 @@
  */
 
 const HISTORY_STORAGE_KEY = "clearport_audit_history_v3";
+const STAGE_CHECKS_STORAGE_KEY = "clearport_stage_checks_v1";
 const FX_INR_PER_USD = 86.5;
 
 const ROUTE_TITLES = {
@@ -41,7 +42,9 @@ const ROLE_LABELS = {
   buyer: "Importer (Buyer)",
   cha: "Customs Broker (CHA)",
   forwarder: "Freight Forwarder",
+  banker: "Trade Finance (Banker)",
 };
+const VALID_ROLES = new Set(Object.keys(ROLE_LABELS));
 
 const FOCUS_OPTIONS = [
   "Prevent LC Bank Rejections",
@@ -79,8 +82,10 @@ const INITIAL_ROUTE = normalizeRoute(window.location.pathname);
 
 const state = {
   route: INITIAL_ROUTE,
-  role: "seller", // seller | buyer
-  trackerStage: 1, // 0..5 interactive stage in /tracker
+  role: "seller", // seller | buyer | cha | forwarder | banker
+  trackerStage: 1, // 0..6 focused stage in /tracker (default 1 = Factory Dispatch & Packing)
+  expandedStages: new Set([1]), // multi-open expandable stage accordion state (default Stage 2 Factory Dispatch open)
+  stageManualChecks: loadStageManualChecks(),
   devTab: INITIAL_ROUTE === "/documents" ? "documents" : INITIAL_ROUTE === "/api-console" ? "api" : "rules", // rules | documents | api
   health: {
     status: "loading",
@@ -154,6 +159,7 @@ const state = {
   savingsFilter: "ALL",
   copilot: {
     messages: [],
+    attachments: [],
     busy: false,
     liveSearch: false,
     ttsEnabled: false,
@@ -161,6 +167,39 @@ const state = {
     recognition: null,
   },
 };
+
+function loadStageManualChecks() {
+  try {
+    const raw = localStorage.getItem(STAGE_CHECKS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStageManualChecks() {
+  try {
+    localStorage.setItem(STAGE_CHECKS_STORAGE_KEY, JSON.stringify(state.stageManualChecks));
+  } catch { /* ignore */ }
+}
+
+function stageCheckKey(lcNumber, stepId) {
+  return `${String(lcNumber || "default").trim()}::${stepId}`;
+}
+
+function isManualStepDone(lcNumber, stepId, defaultChecked = false) {
+  const key = stageCheckKey(lcNumber, stepId);
+  if (Object.hasOwn(state.stageManualChecks, key)) return Boolean(state.stageManualChecks[key]);
+  return Boolean(defaultChecked);
+}
+
+function toggleManualStep(lcNumber, stepId, defaultChecked = false) {
+  const key = stageCheckKey(lcNumber, stepId);
+  const current = isManualStepDone(lcNumber, stepId, defaultChecked);
+  state.stageManualChecks[key] = !current;
+  saveStageManualChecks();
+}
 
 // ---------------------------------------------------------------------------
 // Core Formatting, Sanitization & Security Helpers
@@ -586,113 +625,526 @@ function computeClientDemurrage(form) {
 }
 
 function buildLifecycleStages(report, eff, c) {
+  const evalMap = Object.fromEntries((report?.rule_evaluations || []).map((e) => [e.id, e]));
+  const activeById = Object.fromEntries((eff?.active || []).map((d) => [d.id, d]));
+  const lcKey = c.lcNumber || "default";
+
+  const makeRuleStep = (ruleId, label, regulation, fallbackDetail) => {
+    const disc = activeById[ruleId];
+    const ev = evalMap[ruleId];
+    if (disc) {
+      return {
+        kind: "rule",
+        id: ruleId,
+        label,
+        regulation,
+        status: "BLOCKER",
+        detail: `${disc.title} — Found: ${disc.found_value}. Expected: ${disc.expected_value}.`,
+        fixId: ruleId,
+      };
+    }
+    if (ev && ev.status === "FAIL" && state.simulatedResolvedIds.has(ruleId)) {
+      return {
+        kind: "rule",
+        id: ruleId,
+        label,
+        regulation,
+        status: "PASS",
+        detail: "Marked fixed in Preview Mode (commit in Fix & Re-Verify for certified clear report).",
+        fixId: null,
+      };
+    }
+    if (ev && ev.status === "SKIPPED") {
+      return {
+        kind: "rule",
+        id: ruleId,
+        label,
+        regulation,
+        status: "SKIPPED",
+        detail: ev.detail || fallbackDetail,
+        fixId: null,
+      };
+    }
+    if (ev && ev.status === "PASS") {
+      return {
+        kind: "rule",
+        id: ruleId,
+        label,
+        regulation,
+        status: "PASS",
+        detail: ev.detail || fallbackDetail,
+        fixId: null,
+      };
+    }
+    return {
+      kind: "rule",
+      id: ruleId,
+      label,
+      regulation,
+      status: "CHECK",
+      detail: fallbackDetail,
+      fixId: null,
+    };
+  };
+
+  const makeOpStep = (stepId, label, regulation, detail, { defaultChecked = false, autoDone = null } = {}) => {
+    const done = autoDone !== null ? Boolean(autoDone) : isManualStepDone(lcKey, stepId, defaultChecked);
+    return {
+      kind: autoDone !== null ? "live_op" : "manual",
+      id: stepId,
+      label,
+      regulation,
+      status: done ? "DONE" : "ACTION",
+      done,
+      defaultChecked,
+      detail,
+    };
+  };
+
+  const summarizeStage = (ruleIds, subSteps, baseActiveState = "upcoming") => {
+    const blockers = ruleIds.filter((id) => Boolean(activeById[id]));
+    const passedRules = ruleIds.filter(
+      (id) => !activeById[id] && (evalMap[id]?.status === "PASS" || (evalMap[id]?.status === "FAIL" && state.simulatedResolvedIds.has(id)))
+    );
+    const checkedRules = ruleIds.filter((id) => evalMap[id] && evalMap[id].status !== "SKIPPED");
+    const applicableSteps = subSteps.filter((s) => s.status !== "SKIPPED");
+    const opsDone = applicableSteps.filter((s) => s.status === "PASS" || s.status === "DONE").length;
+    const hasCritical = blockers.some((id) => activeById[id]?.severity === "CRITICAL");
+    let st = baseActiveState;
+    let badge = "Scheduled";
+    if (blockers.length > 0) {
+      st = hasCritical ? "hold" : "warn";
+      badge = `${blockers.length} Compliance Blocker${blockers.length > 1 ? "s" : ""}`;
+    } else if (opsDone === applicableSteps.length && applicableSteps.length > 0) {
+      st = "done";
+      badge = "Verified Clear";
+    } else if (baseActiveState === "active") {
+      st = "active";
+      badge = "In Progress";
+    } else if (passedRules.length > 0 && blockers.length === 0) {
+      st = "active";
+      badge = `${passedRules.length}/${Math.max(1, checkedRules.length)} Rules Passed`;
+    } else {
+      st = "upcoming";
+      badge = "Upcoming";
+    }
+    return { blockers, passedRules, checkedRules, opsDone, totalSteps: applicableSteps.length, state: st, badge };
+  };
+
   const docsClean = eff && eff.status === "CLEAR";
-  const hasOriginHold = eff?.active.some((d) => ["UCP-006A", "UCP-006B", "UCP-006C", "UCP-006D", "IND-001", "IND-002"].includes(d.id));
-  const hasDestHold = eff?.active.some((d) => ["UCP-007B", "UCP-007D", "UCP-007E"].includes(d.id));
-  const routeRisk = state.routeIntelResult?.overall_risk_level;
-  return [
+  const stageDefs = [
     {
+      stageNum: 1,
       key: "contract",
       short: "Contract & LC",
-      title: "1. Contract & Letter of Credit Terms",
-      state: report?.extracted_bundle?.letter_of_credit ? "done" : "hold",
-      badge: report?.extracted_bundle?.letter_of_credit ? "Verified" : "Missing LC",
-      summary: `Irrevocable LC ${c.lcNumber} issued by ${c.issuingBank} for ${fmtMoney(c.lcMaxAmount, c.currency)} (±${c.tolerancePct}%) under ${c.incotermRaw}.`,
-      metrics: [
-        ["Latest Shipment", c.latestShipDate],
-        ["LC Expiry", c.expiryDate],
-        ["Trade Term", c.incotermRaw],
+      title: "Sales Contract & Letter of Credit (MT700)",
+      subtitle: `Irrevocable LC ${c.lcNumber} issued by ${c.issuingBank} for ${fmtMoney(c.lcMaxAmount, c.currency)} (±${c.tolerancePct}%)`,
+      ruleIds: ["DOC-001", "UCP-004A", "UCP-008"],
+      baseActive: "active",
+      regulations: [
+        { code: "UCP 600 Art. 14(a)", label: "Document set completeness" },
+        { code: "UCP 600 Art. 18(a)(iii)", label: "ISO 4217 currency parity" },
+        { code: "SWIFT MT700", label: "Field 46A / 47A & LC reference" },
       ],
-      ctaLabel: "Review LC Terms",
+      documents: [{ label: "Letter of Credit (MT700)", pdfKey: "01_Letter_of_Credit.pdf" }],
+      subSteps: [
+        makeOpStep("s1_proforma", "Confirm Proforma Invoice & Sales Contract Incoterms", "ICC Incoterms 2020", `Align price (${fmtMoney(c.amount, c.currency)}), ${c.incotermRaw}, latest shipment (${c.latestShipDate}), and expiry (${c.expiryDate}) before production.`, { defaultChecked: true }),
+        makeRuleStep("DOC-001", "Verify all 4 core trade documents are present in packet", "UCP 600 Art. 14(a)", "Letter of Credit, Commercial Invoice, Packing List, and Ocean B/L must form a complete set."),
+        makeRuleStep("UCP-004A", "Verify Commercial Invoice currency matches LC Field 32B", "UCP 600 Art. 18(a)(iii)", `Invoice must be billed strictly in ${c.currency}.`),
+        makeRuleStep("UCP-008", "Confirm Invoice quotes exact LC Number (Field 20 / 47A)", "UCP 600 Art. 14(d)", `All export documents must cite LC ${c.lcNumber} cleanly.`),
+      ],
+      roleGuidance: {
+        seller: {
+          ownerTask: `Audit LC ${c.lcNumber} Field 44C (${c.latestShipDate}), Field 45A exact goods wording, and Field 47A special conditions BEFORE cutting steel or dispatching from factory.`,
+          handoffTo: "Production & Export Documentation Desk",
+          complianceTrap: "Accepting an impossible Field 44C shipment date or unworkable Clause 47A forces a costly SWIFT MT707 amendment later.",
+        },
+        buyer: {
+          ownerTask: `Ensure ${c.issuingBank} opens MT700 with exact technical specs, tolerances (±${c.tolerancePct}%), and destination port (${c.destShort}) matching your PO.`,
+          handoffTo: `Issuing Bank (${c.issuingBank}) & Seller`,
+          complianceTrap: "Vague Field 45A descriptions weaken your protection if the supplier ships lower-grade parts.",
+        },
+        cha: {
+          ownerTask: "Pre-check LC Field 45A goods description and ITC-HS tariff heading before the exporter freezes Commercial Invoice text.",
+          handoffTo: "Exporter Documentation Team",
+          complianceTrap: "An LC quoting an outdated or wrong 8-digit HS code causes ICEGATE Shipping Bill conflict at Stage 3.",
+        },
+        forwarder: {
+          ownerTask: `Verify permitted Port of Loading (${c.originShort}), Port of Discharge (${c.destShort}), partial shipment/transshipment clauses, and latest on-board date (${c.latestShipDate}).`,
+          handoffTo: "Carrier Booking Desk",
+          complianceTrap: "Booking a vessel whose sailing date slips past Field 44C triggers an automatic UCP 600 Late Shipment rejection.",
+        },
+        banker: {
+          ownerTask: "Verify MT700 credit validity, advising authenticity, currency parity, and clarity of documentary clauses (46A/47A) under UCP 600.",
+          handoffTo: "Beneficiary / Exporter",
+          complianceTrap: "Non-documentary conditions under UCP 600 Art. 14(h) are disregarded by banks and create avoidable disputes.",
+        },
+      },
+      ctaLabel: "Review Side-by-Side Matrix",
       ctaAction: () => { state.workbenchTab = "matrix"; setRoute("/workbench"); },
     },
     {
-      key: "docs",
-      short: "Docs Check",
-      title: "2. Pre-Shipment Document Verification",
-      state: docsClean ? "done" : "hold",
-      badge: docsClean ? "Cleared" : `${eff?.active.length || 0} Issue(s)`,
-      summary: docsClean
-        ? `All ${report?.rules_passed || 20} banking and Indian Customs rules passed with zero bank discrepancy exposure.`
-        : `${eff?.active.length || 0} document mismatch(es) detected before bank submission, putting ${fmtMoney(eff?.totalExposure || 0, "USD")} directly at risk.`,
-      metrics: [
-        ["Checks Passed", `${report?.rules_passed ?? 0} of ${report?.rules_checked ?? 20}`],
-        ["Bank Fees at Risk", fmtMoney(eff?.bankFee || 0, "USD")],
-        ["RoDTEP at Risk", fmtMoney(eff?.rodtepRisk || 0, "USD")],
+      stageNum: 2,
+      key: "factory",
+      short: "Factory Dispatch",
+      title: "Factory Dispatch, Packing & Pre-Shipment",
+      subtitle: `Cargo packed (${c.packages} packages, ${c.grossWeightKg} kg) and dispatched from ${c.beneficiaryShort} factory floor`,
+      ruleIds: ["UCP-005", "UCP-006C", "UCP-006D"],
+      baseActive: "active",
+      regulations: [
+        { code: "UCP 600 Art. 18(c)", label: "Exact invoice goods match" },
+        { code: "ISBP 821 Para. M5", label: "Net <= Gross tare invariant" },
+        { code: "CGST Rule 138", label: "E-Way Bill for dispatch > ₹50k" },
+        { code: "GST LUT (RFD-11)", label: "Zero-rated export without IGST" },
+        { code: "ISPM-15", label: "Heat-treated export wood crates" },
       ],
-      ctaLabel: docsClean ? "Download PDF Report" : "Fix Issues Inline",
+      documents: [
+        { label: "Commercial Invoice", pdfKey: "02_Commercial_Invoice.pdf" },
+        { label: "Export Packing List", pdfKey: "03_Packing_List.pdf" },
+      ],
+      subSteps: [
+        makeRuleStep("UCP-005", "Goods Spec QC: Commercial Invoice matches LC Field 45A verbatim", "UCP 600 Art. 18(c)", "Every grade, alloy, and process token (e.g., Grade EN24, Heat Treated) must appear on the Invoice."),
+        makeRuleStep("UCP-006C", "Weighment Parity: Commercial Invoice & Packing List Gross/Net weights match", "UCP 600 Art. 14(d)", "Factory weighbridge slip must match both Commercial Invoice and Packing List identically."),
+        makeRuleStep("UCP-006D", "Physical Tare Check: Net Weight <= Gross Weight across all documents", "ISBP 821 Para. M5", "Eliminates transposed Net/Gross entries before truck dispatch."),
+        makeOpStep("s2_ispm15", "Export Packaging, ISPM-15 Fumigation Stamp & Carton/Crate Markings", "ISPM-15 / Buyer Spec", `Verify ${c.packages} fumigated export crates carry LC number, shipping marks, gross/net weight, and Made in India stencil.`, { defaultChecked: true }),
+        makeOpStep("s2_eway_lut", "Generate GST E-Way Bill (CGST Rule 138) & Attach Active GST LUT (RFD-11)", "CGST Rule 138 / IGST Act", "Required legally before the loaded truck leaves the Pune factory gate to port/ICD without paying IGST upfront.", { defaultChecked: true }),
+        makeOpStep("s2_eseal", "Container Stuffing, RFID Bottle E-Seal & Factory Gate-Out Dispatch", "CBIC Self-Sealing Circular", "Record container number, RFID E-Seal photo, calibrated weighbridge slip, and driver dispatch time en route to origin port.", { defaultChecked: false }),
+      ],
+      roleGuidance: {
+        seller: {
+          ownerTask: "Once cargo leaves your factory gate, freeze the calibrated weighbridge Gross/Net weights, verify Invoice Field 45A wording, and send E-Way Bill + GST LUT + Packing List to your CHA immediately.",
+          handoffTo: "Transporter & Licensed CHA (Origin Customs)",
+          complianceTrap: "Dispatching with a shortened Invoice description (omitting 'Grade EN24, Heat Treated') guarantees a CRITICAL UCP 600 Art. 18(c) bank refusal even if the physical steel is perfect.",
+        },
+        buyer: {
+          ownerTask: "Request factory pre-shipment photos (crate markings, RFID e-seal, weighbridge slip) and verify draft Commercial Invoice matches your LC Field 45A before the container gates in.",
+          handoffTo: "Seller Export Desk",
+          complianceTrap: "Weight discrepancies caught only after vessel sailing require costly B/L manifest amendments at destination.",
+        },
+        cha: {
+          ownerTask: "Receive factory Invoice, Packing List, GST LUT, and RFID E-Seal details as the truck departs so Shipping Bill checklist can be prepared before the container reaches JNPT.",
+          handoffTo: "ICEGATE Filing Desk (Stage 3)",
+          complianceTrap: "Missing GST LUT (RFD-11) or mismatched Net/Gross weights blocks electronic Shipping Bill upload.",
+        },
+        forwarder: {
+          ownerTask: "Confirm empty container pickup, drayage ETA from factory to origin port/CFS, and lock in exact factory gross weight for SOLAS VGM submission.",
+          handoffTo: "Port Gate-In Operations (Stage 4)",
+          complianceTrap: "Late factory dispatch risks missing port Form 13 cut-off and rolling the container to next week's vessel.",
+        },
+        banker: {
+          ownerTask: "At bank examination, Commercial Invoice goods wording (Art. 18(c)) and Invoice/Packing List weight parity (Art. 14(d)) must match with zero ambiguity.",
+          handoffTo: "Beneficiary / Negotiating Bank",
+          complianceTrap: "Even minor omissions of material grade or heat-treatment specs on the Commercial Invoice constitute a valid Art. 18(c) discrepancy.",
+        },
+      },
+      ctaLabel: activeById["UCP-005"] || activeById["UCP-006C"] || activeById["UCP-006D"] ? "Fix Factory Doc Blocker" : "Inspect Packing List PDF",
       ctaAction: () => {
-        if (docsClean) downloadAuditPdfReport();
-        else { state.workbenchTab = "reaudit"; setRoute("/workbench"); }
+        if (activeById["UCP-005"] || activeById["UCP-006C"] || activeById["UCP-006D"]) {
+          state.workbenchTab = "reaudit";
+          setRoute("/workbench");
+        } else {
+          state.workbenchTab = "pdf";
+          state.activePdfFile = "03_Packing_List.pdf";
+          setRoute("/workbench");
+        }
       },
     },
     {
-      key: "origin",
-      short: "Origin Port",
-      title: `3. Origin Port & Customs (${c.originShort})`,
-      state: docsClean ? "done" : hasOriginHold ? "warn" : "active",
-      badge: docsClean ? "Ready for Gate-In" : hasOriginHold ? "Customs Hold Risk" : "Scheduled",
-      summary: hasOriginHold
-        ? `Resolve weight parity (${c.grossWeightKg} kg), HS code alignment (${c.hsCode}), and RoDTEP claim before ICEGATE Shipping Bill gate-in at ${c.originRaw}.`
-        : `Cargo (${c.packages} packages, ${c.grossWeightKg} kg) and Indian Customs HS ${c.hsCode} are aligned for smooth gate-in at ${c.originRaw}.`,
-      metrics: [
-        ["Origin Gateway", `${c.originShort} (${c.originCode})`],
-        ["Package Tally", `${c.packages} packages`],
-        ["RoDTEP Declaration", c.rodtepPresent ? "Included" : "Missing"],
+      stageNum: 3,
+      key: "customs",
+      short: "Customs & RoDTEP",
+      title: "Origin Indian Customs Clearance (ICEGATE & RoDTEP)",
+      subtitle: `8-Digit ITC-HS ${c.hsCode} Shipping Bill, RoDTEP duty credit, SCOMET screen & Let Export Order (LEO)`,
+      ruleIds: ["IND-001A", "IND-001", "IND-002", "IND-003"],
+      baseActive: "active",
+      regulations: [
+        { code: "Customs Act Sec. 50", label: "Electronic Shipping Bill & LEO" },
+        { code: "CBIC ICEGATE", label: "8-digit ITC-HS parity" },
+        { code: "DGFT FTP 2023", label: "Mandatory RoDTEP claim (Y)" },
+        { code: "DGFT SCOMET", label: "Dual-use export control screen" },
+        { code: "MCCIA / e-CoO", label: "Certificate of Origin" },
       ],
-      ctaLabel: "Inspect Origin Docs",
-      ctaAction: () => { state.workbenchTab = "pdf"; state.activePdfFile = "03_Packing_List.pdf"; setRoute("/workbench"); },
+      documents: [
+        { label: "Commercial Invoice", pdfKey: "02_Commercial_Invoice.pdf" },
+        { label: "Export Packing List", pdfKey: "03_Packing_List.pdf" },
+      ],
+      subSteps: [
+        makeRuleStep("IND-001A", "Validate mandatory 8-digit ITC-HS tariff code length", "ICEGATE Tariff Schema", "All export documents must carry an exact 8-digit Indian Customs HS code."),
+        makeRuleStep("IND-001", "Confirm 8-digit ITC-HS matches identically across LC, Invoice & Packing List", "ICEGATE / UCP 600 Art. 14(d)", `Eliminates HS classification conflicts around ${c.hsCode} that suspend RoDTEP scrolls.`),
+        makeRuleStep("IND-002", "Verify Mandatory RoDTEP Intent Statement on Invoice & Shipping Bill (RODTEP = Y)", "DGFT FTP 2023 Appendix 4R", "Without explicit intent before LEO, ~1.0% RoDTEP export remission is permanently forfeited."),
+        makeRuleStep("IND-003", "Run DGFT SCOMET Dual-Use & Restricted Goods Export Control Screen", "FTDR Act 1992 / SCOMET", "Confirms cargo is non-SCOMET or holds an active DGFT export authorization before filing."),
+        makeOpStep("s3_sb_leo", "File ICEGATE Shipping Bill, Obtain Certificate of Origin (e-CoO) & Let Export Order (LEO)", "Customs Act Sec. 50–51", "Verify CHA checklist draft (FOB value, RoDTEP = Y, Drawback, AD Code) prior to Customs RMS clearance and LEO print.", { defaultChecked: false }),
+      ],
+      roleGuidance: {
+        seller: {
+          ownerTask: "Approve the CHA's Shipping Bill checklist line-by-line (especially RODTEP = Y, 8-digit HS code, bank AD code, and Invoice value) BEFORE Customs grants Let Export Order.",
+          handoffTo: "Licensed CHA & Chamber of Commerce (e-CoO)",
+          complianceTrap: "Once LEO is generated without RODTEP = Y, amending the Shipping Bill under Sec. 149 takes months or fails — forfeiting direct cash credit.",
+        },
+        buyer: {
+          ownerTask: "Confirm the Exporter's Certificate of Origin (MCCIA / DGFT e-CoO) and 8-digit HS heading match your European/destination import tariff schedule.",
+          handoffTo: "Destination Import Customs Broker",
+          complianceTrap: "Mismatched HS codes on Origin Invoice vs Certificate of Origin trigger destination customs reclassification and extra duty.",
+        },
+        cha: {
+          ownerTask: "Reconcile LC, Invoice, and Packing List 8-digit HS codes, select RODTEP = Y, confirm SCOMET non-applicability, upload e-Sanchit docs, and secure RMS Let Export Order (LEO).",
+          handoffTo: "Port Gate-In / Freight Forwarder (Stage 4)",
+          complianceTrap: "Filing Shipping Bill with conflicting HS codes across Invoice & Packing List triggers ICEGATE query holds and delays container gate-in.",
+        },
+        forwarder: {
+          ownerTask: "Collect stamped Let Export Order (LEO) copy from CHA immediately to clear container for vessel loading list and Export General Manifest (EGM).",
+          handoffTo: "Shipping Line Terminal Operations",
+          complianceTrap: "Containers without LEO before vessel customs cut-off are shut out and incur terminal storage charges.",
+        },
+        banker: {
+          ownerTask: "Verify Certificate of Origin (Clause 46A) and ensure HS codes cited across Invoice, Packing List, and CoO do not conflict under UCP 600 Art. 14(d).",
+          handoffTo: "Document Examination Desk",
+          complianceTrap: "Conflicting HS tariff headings across presented documents create an Art. 14(d) data-conflict discrepancy.",
+        },
+      },
+      ctaLabel: activeById["IND-001"] || activeById["IND-001A"] || activeById["IND-002"] || activeById["IND-003"] ? "Fix Customs / RoDTEP Blocker" : "Check HS Duties & RoDTEP",
+      ctaAction: () => {
+        if (activeById["IND-001"] || activeById["IND-001A"] || activeById["IND-002"] || activeById["IND-003"]) {
+          state.workbenchTab = "reaudit";
+          setRoute("/workbench");
+        } else {
+          setRoute("/savings");
+        }
+      },
     },
     {
+      stageNum: 4,
+      key: "origin_port",
+      short: "Origin Port & B/L",
+      title: `Origin Port Gate-In, SOLAS VGM & Vessel Loading (${c.originShort})`,
+      subtitle: `Carrier ${c.carrier} · B/L ${c.blNumber} · Shipped On Board ${c.blShipDate}`,
+      ruleIds: ["UCP-001", "UCP-006A", "UCP-006B", "UCP-007A", "UCP-007E"],
+      baseActive: docsClean ? "done" : "active",
+      regulations: [
+        { code: "IMO SOLAS Ch. VI Reg. 2", label: "Verified Gross Mass (VGM)" },
+        { code: "UCP 600 Art. 14(c) / 6(d)", label: "Latest Shipment Date guard" },
+        { code: "UCP 600 Art. 20 & 27", label: "Clean On Board Ocean B/L" },
+        { code: "JNPT Form 13", label: "Electronic Port Gate-In pass" },
+      ],
+      documents: [
+        { label: "Ocean Bill of Lading (3/3)", pdfKey: "04_Bill_of_Lading.pdf" },
+        { label: "Export Packing List", pdfKey: "03_Packing_List.pdf" },
+      ],
+      subSteps: [
+        makeOpStep("s4_form13", `Submit Electronic Port Gate-In (Form 13) & SOLAS VGM at ${c.originShort}`, "IMO SOLAS Ch. VI Reg. 2", "No container can legally load onto a vessel without a signed Verified Gross Mass (VGM) declaration matching physical weight.", { defaultChecked: true }),
+        makeRuleStep("UCP-001", `Confirm B/L Shipped On Board Date <= LC Latest Shipment (${c.latestShipDate})`, "UCP 600 Art. 14(c) & 6(d)", "Late on-board sailing is incurable without a SWIFT MT707 LC amendment."),
+        makeRuleStep("UCP-006A", "Verify B/L Gross Weight matches Packing List & SOLAS VGM identically", "UCP 600 Art. 14(d) / SOLAS", "Eliminates EGM weight mismatches and bank Art. 14(d) refusal."),
+        makeRuleStep("UCP-006B", "Confirm B/L Package Count matches Packing List crate tally", "UCP 600 Art. 14(d)", `Verify ${c.packages} packages across both Packing List and B/L.`),
+        makeRuleStep("UCP-007A", `Confirm Port of Loading matches LC Field 44E (${c.originShort})`, "UCP 600 Art. 20(a)(iii)", "UN/LOCODE & port aliases verified against LC terms."),
+        makeRuleStep("UCP-007E", "Verify Ocean Bill of Lading is stamped Clean On Board (unclaused)", "UCP 600 Art. 27", "Any defective-packaging or damaged-cargo clause causes mandatory bank rejection."),
+      ],
+      roleGuidance: {
+        seller: {
+          ownerTask: "Review the shipping line's DRAFT Bill of Lading carefully BEFORE final B/L release — check On-Board Date, Gross Weight, Package Count, Consignee 'To Order of Issuing Bank', and Clean On Board stamp.",
+          handoffTo: "Freight Forwarder / Shipping Line",
+          complianceTrap: "Approving a draft B/L with a 140 kg weighbridge typo or a 2-day late sailing date without flagging it causes immediate LC dishonor.",
+        },
+        buyer: {
+          ownerTask: `Verify the full 3/3 set of Clean On Board B/Ls shows loading at ${c.originShort} on or before ${c.latestShipDate} with exact crate count (${c.packages}).`,
+          handoffTo: "Issuing Bank & Freight Coordinator",
+          complianceTrap: "An unclaused/clean B/L protects you against pre-existing cargo damage before ocean transit begins.",
+        },
+        cha: {
+          ownerTask: "Ensure Export General Manifest (EGM) filed by the carrier matches your ICEGATE Shipping Bill container number, weight, and package count so RoDTEP scroll generates automatically.",
+          handoffTo: "ICEGATE EGM Reconciliation",
+          complianceTrap: "An EGM weight or packet mismatch freezes both IGST refund and RoDTEP e-scrip issuance.",
+        },
+        forwarder: {
+          ownerTask: `File Form 13 gate-in and IMO SOLAS VGM before terminal cut-off, monitor vessel loading on ${c.carrier}, and issue an error-free 3/3 Original Clean On Board B/L.`,
+          handoffTo: "Exporter & Ocean Carrier",
+          complianceTrap: "SOLAS VGM weight diverging from B/L Gross Weight causes terminal holds and UCP 600 Art. 14(d) bank rejection.",
+        },
+        banker: {
+          ownerTask: "Examine B/L under UCP 600 Art. 20 & Art. 27: carrier identity, dated on-board notation <= Field 44C, clean status, and exact weight/package consistency.",
+          handoffTo: "Applicant / Issuing Bank",
+          complianceTrap: "Late shipment (Art. 14(c)) and claused B/Ls (Art. 27) are non-waivable without formal applicant approval.",
+        },
+      },
+      ctaLabel: activeById["UCP-001"] || activeById["UCP-006A"] || activeById["UCP-006B"] || activeById["UCP-007A"] || activeById["UCP-007E"] ? "Fix B/L Discrepancy Inline" : "Inspect Bill of Lading PDF",
+      ctaAction: () => {
+        if (activeById["UCP-001"] || activeById["UCP-006A"] || activeById["UCP-006B"] || activeById["UCP-007A"] || activeById["UCP-007E"]) {
+          state.workbenchTab = "reaudit";
+          setRoute("/workbench");
+        } else {
+          state.workbenchTab = "pdf";
+          state.activePdfFile = "04_Bill_of_Lading.pdf";
+          setRoute("/workbench");
+        }
+      },
+    },
+    {
+      stageNum: 5,
       key: "transit",
       short: "Ocean Transit",
-      title: `4. Ocean Transit & Live Route (${c.midpointLabel})`,
-      state: docsClean ? "active" : "upcoming",
-      badge: routeRisk ? `${routeRisk} Route Risk` : docsClean ? "In Transit" : "Awaiting Docs",
-      summary: state.routeIntelResult
-        ? state.routeIntelResult.executive_summary
-        : `Carrier ${c.carrier} on lane ${c.originCode} to ${c.destCode} via ${c.midpointLabel}. Run a live web check to see current Red Sea/Suez transit advisories and port wait times.`,
-      metrics: [
-        ["Carrier", c.carrier],
-        ["B/L On-Board Date", c.blShipDate],
-        ["Live Route Alerts", state.routeIntelResult ? `${state.routeIntelResult.disruption_alerts.length} active` : "Not checked yet"],
+      title: `Ocean Transit, Route Risk & Marine Insurance (${c.midpointLabel})`,
+      subtitle: `${c.originCode} to ${c.destCode} · ${c.incotermRaw} (${c.freightTerms}) · Min 110% Cover ${fmtMoneyWhole(c.amount * 1.1, c.currency)}`,
+      ruleIds: ["UCP-007C", "UCP-007D"],
+      baseActive: docsClean ? "active" : "upcoming",
+      regulations: [
+        { code: "Incoterms 2020", label: "Seller vs. Buyer risk transfer" },
+        { code: "UCP 600 Art. 28(f)(ii)", label: "110% minimum marine insurance" },
+        { code: "EU ICS2", label: "Pre-arrival maritime safety filing" },
+        { code: "ICC-A / War & SRCC", label: "All Risks & Red Sea war rider" },
       ],
+      documents: [{ label: "Ocean Bill of Lading", pdfKey: "04_Bill_of_Lading.pdf" }],
+      subSteps: [
+        makeRuleStep("UCP-007C", `Verify Incoterm & Named Place match LC (${c.incotermRaw})`, "Incoterms 2020 / UCP 600", "Prevents risk-transfer and named-port disputes between Seller and Buyer."),
+        makeRuleStep("UCP-007D", `Confirm B/L Freight Terms (${c.freightTerms}) align with ${c.incotermCode}`, "Incoterms 2020 / UCP 600", "CIF/CFR/CIP/DDP shipments require FREIGHT PREPAID B/Ls."),
+        makeOpStep("s5_route_live", `Run Live Maritime Disruption Check (${c.midpointLabel}, Red Sea/Cape & Port Wait Times)`, "Live Maritime Bulletins", state.routeIntelResult ? `Checked live: ${state.routeIntelResult.overall_risk_level} risk (${state.routeIntelResult.disruption_alerts.length} alerts, ${state.routeIntelResult.sources.length} sources).` : "Click 'Check Live Ports & Routes' to fetch real-time canal & berth advisories.", { autoDone: Boolean(state.routeIntelResult) }),
+        makeOpStep("s5_insurance", `Confirm Transferable 110% Marine Cargo Cover (${fmtMoneyWhole(c.amount * 1.1, c.currency)}) + War/SRCC`, "UCP 600 Art. 28 / ICC-A", "Policy must be dated on or before B/L shipment date and endorsed to Buyer/Issuing Bank under CIF/CIP.", { defaultChecked: false }),
+        makeOpStep("s5_ics2", "Verify Carrier EU ICS2 / Advance Manifest Safety Filing Completed", "EU ICS2 / WCO SAFE", "Mandatory Entry Summary Declaration (ENS) 24 hours before loading for EU-bound ocean cargo.", { defaultChecked: false }),
+      ],
+      roleGuidance: {
+        seller: {
+          ownerTask: `Under ${c.incotermCode}, verify your marine insurance certificate covers at least 110% (${fmtMoneyWhole(c.amount * 1.1, c.currency)}), is dated <= shipment date, and proactively email the Buyer if Red Sea/Suez transit extends ETA.`,
+          handoffTo: "Buyer & Marine Insurer",
+          complianceTrap: "An insurance policy dated even 1 day AFTER the B/L on-board date violates UCP 600 Art. 28(e) and gets rejected by banks.",
+        },
+        buyer: {
+          ownerTask: `Monitor ${c.midpointLabel} routing advisories (Suez vs. Cape rerouting) to adjust factory MRP schedules and confirm 110% ICC-A + War/SRCC cover is in force.`,
+          handoffTo: "Plant Supply Chain & Import Broker",
+          complianceTrap: "Relying on ICC-C minimum cover leaves machined metal cargo exposed to water damage, theft, and partial-loss claims.",
+        },
+        cha: {
+          ownerTask: "Track vessel departure confirmation (EGM filing on ICEGATE) so Indian export benefits and GST LUT compliance close cleanly while the vessel sails.",
+          handoffTo: "Exporter Accounts & GST Team",
+          complianceTrap: "Unfiled or error-flagged EGMs leave the Shipping Bill open indefinitely on ICEGATE.",
+        },
+        forwarder: {
+          ownerTask: "Confirm carrier ENS / EU ICS2 filing, track transshipment hubs (Jebel Ali / Salalah / Algeciras), and alert both parties early if vessel ETA shifts.",
+          handoffTo: "Destination Agent & Consignee",
+          complianceTrap: "Missing ICS2 safety filings can block container discharge at Rotterdam/Hamburg.",
+        },
+        banker: {
+          ownerTask: "Verify insurance currency matches LC currency, insured value >= 110% CIF (Art. 28(f)(ii)), issue date <= shipment date, and Incoterm/Freight Prepaid parity.",
+          handoffTo: "Negotiating / Issuing Bank",
+          complianceTrap: "CIF invoice paired with FREIGHT COLLECT B/L or <110% insurance cover triggers immediate refusal.",
+        },
+      },
       ctaLabel: "Check Live Ports & Routes",
       ctaAction: () => setRoute("/ports"),
     },
     {
-      key: "dest",
+      stageNum: 6,
+      key: "dest_port",
       short: c.destShort,
-      title: `5. Destination Port & Customs (${c.destShort})`,
-      state: hasDestHold ? "warn" : "upcoming",
-      badge: hasDestHold ? "B/L Terms Mismatch" : "Pre-Arrival Ready",
-      summary: `Destination discharge at ${c.destRaw} under ${c.incotermRaw} (${c.freightTerms}). Verify clean on-board B/L status, destination certifications, and 110% marine cover prior to arrival.`,
-      metrics: [
-        ["Destination Port", `${c.destShort} (${c.destCode})`],
-        ["Freight Terms", c.freightTerms],
-        ["HS Code", c.hsCode],
+      title: `Destination Port Arrival & Import Customs (${c.destShort})`,
+      subtitle: `Discharge at ${c.destRaw} · Pre-arrival customs, B/L surrender & demurrage free-time guard`,
+      ruleIds: ["UCP-007B"],
+      baseActive: "upcoming",
+      regulations: [
+        { code: "UCP 600 Art. 20(a)(iii)", label: "Port of Discharge match" },
+        { code: "EU UCC / EORI", label: "Destination import declaration" },
+        { code: "CE / Product Safety", label: "Destination technical conformity" },
+        { code: "Demurrage Clock", label: "Port storage & container free-time" },
       ],
-      ctaLabel: "Check Insurance & Duties",
+      documents: [
+        { label: "Ocean Bill of Lading (3/3)", pdfKey: "04_Bill_of_Lading.pdf" },
+        { label: "Commercial Invoice", pdfKey: "02_Commercial_Invoice.pdf" },
+      ],
+      subSteps: [
+        makeRuleStep("UCP-007B", `Confirm B/L Port of Discharge matches LC Field 44F (${c.destShort})`, "UCP 600 Art. 20(a)(iii)", `Cargo must discharge cleanly at ${c.destRaw}.`),
+        makeOpStep("s6_prearrival", `File Pre-Arrival Import Customs Declaration (EORI / EU UCC) 5 Days Before ETA`, "Union Customs Code (UCC)", "Use scanned verified PDFs to pre-clear destination duties & VAT before vessel berthing.", { defaultChecked: false }),
+        makeOpStep("s6_bl_surrender", "Surrender Endorsed Original 3/3 B/L to Carrier & Obtain Delivery Order (DO)", "Carrier Title Release", "Fast bank settlement ensures Original B/Ls arrive BEFORE free-time expires at destination terminal.", { defaultChecked: false }),
+        makeOpStep("s6_demurrage", `Clear Container Within Free-Time Window (Avoid ${fmtInr(computeClientDemurrage(state.routeIntelForm).totalInr)} Hold Cost)`, "Terminal Tariff / Detention", "Coordinate drayage pickup and empty container return to stop port storage and detention accruals.", { defaultChecked: false }),
+      ],
+      roleGuidance: {
+        seller: {
+          ownerTask: "Share verified PDF copies (Invoice, Packing List, CoO, B/L) with the Buyer immediately after sailing so they can pre-file destination customs while bank originals are in transit.",
+          handoffTo: `Buyer (${c.applicantShort})`,
+          complianceTrap: "Delayed courier or bank discrepancy holds keep Original B/Ls locked at the bank while port demurrage piles up daily at Rotterdam.",
+        },
+        buyer: {
+          ownerTask: `Instruct your destination customs broker in ${c.destShort} to pre-file import entry using EORI, check CE/conformity docs, and pick up the container within carrier free days.`,
+          handoffTo: "Destination Customs Broker & Trucking",
+          complianceTrap: "Every day past terminal free-time adds compounding port demurrage + shipping-line container detention charges.",
+        },
+        cha: {
+          ownerTask: "Support destination broker queries rapidly if Customs requests Indian origin verification, HS explanatory notes, or weighment certificates.",
+          handoffTo: "Destination Import Broker",
+          complianceTrap: "Unanswered destination valuation/HS queries keep containers stuck in customs examination yards.",
+        },
+        forwarder: {
+          ownerTask: "Issue Arrival Notice 5 days pre-ETA, collect endorsed Original B/L, release Delivery Order (DO), and track empty container return.",
+          handoffTo: "Consignee Drayage Carrier",
+          complianceTrap: "Never release cargo without collecting the properly endorsed Original B/L (or bank Letter of Indemnity).",
+        },
+        banker: {
+          ownerTask: "Endorse Original B/Ls (made out 'To Order of Issuing Bank') promptly upon buyer reimbursement/acceptance so cargo clears without demurrage.",
+          handoffTo: "Importer / Applicant",
+          complianceTrap: "Slow document release after compliant presentation exposes the importer to avoidable terminal storage charges.",
+        },
+      },
+      ctaLabel: "Check Insurance & Destination Duties",
       ctaAction: () => setRoute("/savings"),
     },
     {
-      key: "payment",
-      short: "Bank Release",
-      title: "6. Clean Bank Payment & Cost Savings",
-      state: docsClean ? "done" : "upcoming",
-      badge: docsClean ? "Bankable" : "Pending Fixes",
-      summary: docsClean
-        ? `Present clean documents to ${c.issuingBank} on or before ${report?.presentation_deadline || c.expiryDate} to collect ${fmtMoney(c.amount, c.currency)} with zero discrepancy deductions.`
-        : `Fixing all active discrepancies before presentation protects ${fmtMoney(eff?.totalExposure || 0, "USD")} in bank fees & duty remission and prevents costly buyer demurrage.`,
-      metrics: [
-        ["Presentation Cutoff", report?.presentation_deadline || "—"],
-        ["Invoice Value", fmtMoney(c.amount, c.currency)],
-        ["Direct Savings Found", fmtMoney(eff?.totalExposure || 0, "USD")],
+      stageNum: 7,
+      key: "settlement",
+      short: "Bank & RBI",
+      title: "Bank LC Presentation, Payment Settlement & RBI EDPMS",
+      subtitle: `Present by ${report?.presentation_deadline || c.expiryDate} to ${c.issuingBank} · Collect ${fmtMoney(c.amount, c.currency)} & close e-BRC`,
+      ruleIds: ["UCP-002", "UCP-003", "UCP-003W", "UCP-004B"],
+      baseActive: docsClean ? "done" : "upcoming",
+      regulations: [
+        { code: "UCP 600 Art. 14(b)", label: "5 banking days bank exam limit" },
+        { code: "UCP 600 Art. 14(c)", label: "21-day presentation window" },
+        { code: "UCP 600 Art. 6(d)", label: "LC expiry date cutoff" },
+        { code: "UCP 600 Art. 18(b)", label: "Credit amount & tolerance cap" },
+        { code: "RBI FEMA / EDPMS", label: "e-BRC realization within 9 months" },
       ],
+      documents: [
+        { label: "Letter of Credit (MT700)", pdfKey: "01_Letter_of_Credit.pdf" },
+        { label: "Commercial Invoice", pdfKey: "02_Commercial_Invoice.pdf" },
+      ],
+      subSteps: [
+        makeRuleStep("UCP-002", `Confirm Invoice & B/L dates fall on or before LC Expiry (${c.expiryDate})`, "UCP 600 Art. 6(d)", "Documents dated after expiry cannot be honoured without a bank amendment."),
+        makeRuleStep("UCP-003", `Confirm Presentation Cutoff (${report?.presentation_deadline || c.expiryDate}) is not missed`, "UCP 600 Art. 14(c)", "Present documents within LC presentation days (default 21 calendar days post-shipment) and before expiry."),
+        makeRuleStep("UCP-003W", "Verify > 3 Calendar Days Buffer Before Presentation Cutoff", "UCP 600 Art. 14(c)", "Leaves safe courier & bank review margin."),
+        makeRuleStep("UCP-004B", `Verify Invoice Value <= LC Cap (${fmtMoney(c.lcMaxAmount * (1 + c.tolerancePct / 100), c.currency)})`, "UCP 600 Art. 18(b) & Art. 30", "Exact Decimal verification prevents cent-level overdrawing rejections."),
+        makeOpStep("s7_ebrc", "Receive Clean Settlement, Claim RoDTEP e-Scrip & Close RBI EDPMS / e-BRC", "RBI FEMA / DGFT e-BRC", "Match inward remittance (FIRC/IRM) against Shipping Bill on RBI EDPMS within 9 months and realize RoDTEP duty credit scrip.", { defaultChecked: false }),
+      ],
+      roleGuidance: {
+        seller: {
+          ownerTask: `Download your ClearPort Compliance PDF, submit clean originals to your AD bank before ${report?.presentation_deadline || c.expiryDate}, collect ${fmtMoney(c.amount, c.currency)} with $0 discrepancy deductions, and close e-BRC on DGFT/RBI EDPMS.`,
+          handoffTo: "AD Bank / Negotiating Bank",
+          complianceTrap: "Failing to knock off Shipping Bills in RBI EDPMS within 9 months can place your IEC on the RBI Caution List.",
+        },
+        buyer: {
+          ownerTask: `Review bank compliance advice within 5 banking days (UCP 600 Art. 14(b)); if clean, settle smoothly and collect endorsed B/Ls for cargo pickup.`,
+          handoffTo: `Issuing Bank (${c.issuingBank})`,
+          complianceTrap: "Unjustified refusal of a complying presentation violates UCP 600 Art. 7.",
+        },
+        cha: {
+          ownerTask: "Confirm ICEGATE RoDTEP e-scrip ledger credit once EGM + LEO complete, and provide final Shipping Bill EP copy to exporter accounts for e-BRC.",
+          handoffTo: "Exporter Finance & DGFT Portal",
+          complianceTrap: "Missing EP copy or EGM scroll errors delay RoDTEP scrip monetization.",
+        },
+        forwarder: {
+          ownerTask: "Confirm carrier freight receipt & final B/L delivery so exporter has all required original transport documents well before the 21-day UCP 600 Art. 14(c) deadline.",
+          handoffTo: "Exporter Documentation Desk",
+          complianceTrap: "Releasing Original B/Ls late shrinks the seller's banking presentation window toward staleness.",
+        },
+        banker: {
+          ownerTask: "Complete strict document examination within maximum 5 banking days (UCP 600 Art. 14(b)), issue either clean honour or single compliant Art. 16 refusal notice, and update RBI EDPMS on realization.",
+          handoffTo: "Exporter / Applicant / RBI EDPMS",
+          complianceTrap: "Missing the 5-banking-day Art. 14(b) examination deadline precludes the bank from claiming documents are discrepant under Art. 16(f).",
+        },
+      },
       ctaLabel: "Download Compliance PDF",
       ctaAction: () => downloadAuditPdfReport(),
     },
   ];
+
+  return stageDefs.map((def) => {
+    const summary = summarizeStage(def.ruleIds, def.subSteps, def.baseActive);
+    return { ...def, ...summary };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1197,14 +1649,16 @@ function isDeveloperRoute(route) {
 }
 
 function setRole(role) {
-  state.role = role === "buyer" ? "buyer" : "seller";
+  state.role = VALID_ROLES.has(role) ? role : "seller";
   syncChrome();
   render();
-  announce(`Switched view to ${state.role === "buyer" ? "Importer (Buyer)" : "Exporter (Seller)"}`);
+  announce(`Switched view to ${ROLE_LABELS[state.role] || "Exporter (Seller)"}`);
 }
 
 function syncChrome() {
   document.title = `${ROUTE_TITLES[state.route] || "ClearPort"} — ClearPort`;
+  syncAuthChrome();
+
   const effectiveNav =
     state.route === "/trade-intel"
       ? "/ports"
@@ -1221,6 +1675,10 @@ function syncChrome() {
   document.querySelectorAll("[data-set-role]").forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.setRole === state.role));
   });
+  const navRoleSel = document.getElementById("nav-role-select");
+  if (navRoleSel && navRoleSel.value !== state.role) navRoleSel.value = state.role;
+  const mobileRoleSel = document.getElementById("mobile-role-select");
+  if (mobileRoleSel && mobileRoleSel.value !== state.role) mobileRoleSel.value = state.role;
 
   const badge = document.getElementById("nav-audit-badge");
   const mobileBadge = document.getElementById("mobile-audit-badge");
@@ -1242,9 +1700,9 @@ function syncChrome() {
         : "absolute top-1 right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-mono font-bold flex items-center justify-center bg-emerald-700 text-white";
     }
   }
-
-  syncAuthChrome();
 }
+
+let _lastAuthChromeSig = "";
 
 function getUserInitials(name) {
   const parts = String(name || "U").trim().split(/\s+/).filter(Boolean);
@@ -1256,6 +1714,9 @@ function syncAuthChrome() {
   const navSlot = document.getElementById("nav-auth-slot");
   const mobileSlot = document.getElementById("mobile-auth-slot");
   const u = state.auth.user;
+  const sig = state.auth.authenticated && u ? `in:${u.id}:${u.full_name}:${u.company_name}` : "out";
+  if (sig === _lastAuthChromeSig) return;
+  _lastAuthChromeSig = sig;
 
   if (navSlot) {
     if (state.auth.authenticated && u) {
@@ -1327,7 +1788,7 @@ function bindGlobalSlotTriggers(container) {
   });
 }
 
-function setRoute(path, { replace = false, skipRender = false } = {}) {
+function setRoute(path, { replace = false, skipRender = false, scrollTop = true, onAfterRender = null } = {}) {
   const next = normalizeRoute(path);
   if (state.route !== next) state.errorMsg = null;
   if (next === "/rules") state.devTab = "rules";
@@ -1341,16 +1802,17 @@ function setRoute(path, { replace = false, skipRender = false } = {}) {
   if (mobileDialog && mobileDialog.open) mobileDialog.close();
   syncChrome();
   if (!skipRender) {
+    const commitView = () => {
+      render();
+      if (scrollTop) window.scrollTo({ top: 0 });
+      if (typeof onAfterRender === "function") onAfterRender();
+    };
     const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (document.startViewTransition && !prefersReduced) {
-      const vt = document.startViewTransition(() => {
-        render();
-        window.scrollTo({ top: 0 });
-      });
+      const vt = document.startViewTransition(commitView);
       vt.finished.catch(() => {});
     } else {
-      render();
-      window.scrollTo({ top: 0 });
+      commitView();
     }
   }
 }
@@ -1458,89 +1920,108 @@ function viewOverview() {
   const liveDem = computeClientDemurrage(state.routeIntelForm);
   const docsClean = eff?.status === "CLEAR";
   const stages = buildLifecycleStages(state.report, eff, c);
-  const activeStageIdx = docsClean ? 3 : 1; // Ocean Transit if cleared, Document Check if holding
+  const activeStageIdx = docsClean ? 4 : 1; // Ocean Transit if cleared, Factory Dispatch if holding
   const insuredCover = c.amount * 1.1;
-  const isSeller = state.role === "seller";
+  const activeRole = VALID_ROLES.has(state.role) ? state.role : "seller";
 
-  const rolePanel = isSeller
-    ? {
-        badge: "Exporter Workflow",
-        headline: "Get paid on time without bank rejections",
-        lead: "Catch Letter of Credit mismatches before your documents reach the negotiating bank, and claim every rupee of Indian export duty remission.",
-        footerLabel: "Active shipment status",
-        footerMetric: docsClean ? "0 discrepancies — Ready for bank" : `${eff?.active.length || 0} issues caught before sailing`,
-        footerCta: "Open Document Audit",
-        footerHref: "/workbench",
-        cards: [
-          {
-            title: "Prevent LC bank rejections",
-            body: "Cross-check your Commercial Invoice, Packing List, and Bill of Lading against LC clauses to eliminate costly discrepancy fees and payment holds.",
-            href: "/workbench",
-            action: "Audit shipping documents",
-          },
-          {
-            title: "Claim full RoDTEP remission",
-            body: "Verify 8-digit ITC-HS codes and mandatory RoDTEP declarations on your invoice so export incentives are never forfeited at customs.",
-            href: "/savings",
-            action: "Check HS & duty incentives",
-          },
-          {
-            title: "Meet vessel cut-offs with confidence",
-            body: "Monitor origin gate-in readiness, weighbridge weight parity, and live port congestion so your container never misses its sailing.",
-            href: "/ports",
-            action: "Check port conditions",
-          },
-        ],
-      }
-    : {
-        badge: "Importer Workflow",
-        headline: "Receive cargo on time without port holds or demurrage",
-        lead: "Verify that your supplier's documents match your Letter of Credit before funds release, and track destination berth conditions in real time.",
-        footerLabel: "Protected arrival value",
-        footerMetric: `${fmtMoneyWhole(c.amount, c.currency)} covered under ${c.incotermCode}`,
-        footerCta: "Track Shipment Lifecycle",
-        footerHref: "/tracker",
-        cards: [
-          {
-            title: "Verify clean documents before payment",
-            body: "Confirm your supplier shipped on time with the exact material grade, weight, and Clean On-Board Bill of Lading before your bank settles.",
-            href: "/workbench",
-            action: "Review supplier documents",
-          },
-          {
-            title: "Avoid surprise port demurrage",
-            body: "Track Red Sea/Suez transit delays and destination port congestion early, model daily storage costs, and notify stakeholders ahead of arrival.",
-            href: "/ports",
-            action: "Model route & demurrage",
-          },
-          {
-            title: "Confirm insurance & landed duties",
-            body: "See exact Seller vs. Buyer risk transfer under Incoterms 2020, verify 110% ICC-A marine cover, and preview destination tariffs & certificates.",
-            href: "/savings",
-            action: "Inspect Incoterms & cover",
-          },
-        ],
-      };
+  const icpProfiles = {
+    seller: {
+      badge: "Exporter (Seller)",
+      headline: "Get paid on time without LC bank rejections",
+      lead: "Verify every step from factory dispatch (E-Way Bill, GST LUT, weighbridge) through ICEGATE customs and bank presentation so you protect full RoDTEP credits and collect payment cleanly.",
+      standards: "ICC UCP 600 · ISBP 821 · CGST Rule 138 · DGFT RoDTEP · RBI EDPMS",
+      footerLabel: "Active shipment status",
+      footerMetric: !state.report ? "Checking 22 rules…" : docsClean ? "0 discrepancies — Ready for bank" : `${eff.active.length} issues caught before sailing`,
+      footerCta: "Inspect Factory Dispatch Stage",
+      footerHref: "/tracker",
+      cards: [
+        { title: "Click any stage from factory gate to bank", body: "Expand Factory Dispatch, Indian Customs, Port Gate-In, or Settlement to see every sub-step, E-Way Bill/LUT check, and governing law.", href: "/tracker", action: "Open 7-stage lifecycle" },
+        { title: "Eliminate LC bank discrepancy fees", body: "Cross-check Commercial Invoice, Packing List, and Ocean B/L against LC Field 45A/44C before negotiating bank submission.", href: "/workbench", action: "Audit shipping documents" },
+        { title: "Recover full Indian RoDTEP duty credit", body: "Align 8-digit ITC-HS codes, verify SCOMET compliance, and print mandatory RoDTEP intent so export incentives are never forfeited.", href: "/savings", action: "Explore cost savings" },
+      ],
+    },
+    buyer: {
+      badge: "Importer (Buyer)",
+      headline: "Receive exact contracted cargo with zero port holds",
+      lead: "Confirm your supplier shipped on time with the exact material grade, Clean On Board B/L, 110% ICC-A marine cover, and pre-arrival customs readiness before funds settle.",
+      standards: "ICC UCP 600 · Incoterms 2020 · EU ICS2 · Union Customs Code (UCC)",
+      footerLabel: "Protected consignment value",
+      footerMetric: `${fmtMoneyWhole(c.amount, c.currency)} covered under ${c.incotermCode}`,
+      footerCta: "Track Port-to-Door Arrival",
+      footerHref: "/tracker",
+      cards: [
+        { title: "Verify supplier compliance before payment", body: "Confirm Field 45A technical grades, exact gross weight, and unclaused Clean On Board B/Ls before releasing bank settlement.", href: "/workbench", action: "Inspect supplier audit" },
+        { title: "Prevent destination demurrage & detention", body: "Monitor Red Sea/Suez transit alerts, model daily terminal storage costs, and pre-file EORI/import clearance 5 days before ETA.", href: "/ports", action: "Model route & demurrage" },
+        { title: "Verify 110% insurance & landed duties", body: "Inspect Seller vs. Buyer risk handoff under Incoterms 2020 and verify transferable ICC-A + War/SRCC marine cargo insurance.", href: "/savings", action: "Check Incoterms & cover" },
+      ],
+    },
+    cha: {
+      badge: "Customs Broker (CHA)",
+      headline: "Zero ICEGATE Shipping Bill holds or EGM mismatches",
+      lead: "Reconcile 8-digit ITC-HS codes, Net/Gross physical tare weights, DGFT RoDTEP intent, and SCOMET dual-use export control before filing Shipping Bills or generating Let Export Order.",
+      standards: "Customs Act Sec. 50 · CBIC ICEGATE · DGFT FTP 2023 · SCOMET · ISBP 821",
+      footerLabel: "Customs & tariff rules active",
+      footerMetric: `${state.report ? `${state.report.rules_passed}/${state.report.rules_checked}` : "22"} deterministic checks active`,
+      footerCta: "Open Customs Stage Checklist",
+      footerHref: "/tracker",
+      cards: [
+        { title: "Catch 8-digit ITC-HS conflicts pre-filing", body: "Spot mismatched tariff headings across LC, Invoice, and Packing List before Shipping Bill submission freezes RoDTEP scrolls.", href: "/workbench", action: "Verify HS & weights" },
+        { title: "Automated SCOMET & RoDTEP guardrails", body: "Screen cargo descriptions for dual-use/munitions export controls and verify verbatim DGFT RoDTEP intent statements automatically.", href: "/tracker", action: "Inspect Stage 3 Customs" },
+        { title: "Upload draft PDFs or photos to AI Copilot", body: "Attach a scanned invoice or weighment slip in chat to get immediate ICEGATE, e-Sanchit, and CoO compliance guidance.", href: "/savings", action: "Verify HS duties & markets" },
+      ],
+    },
+    forwarder: {
+      badge: "Freight Forwarder / NVOCC",
+      headline: "Error-free SOLAS VGM, Form 13 gate-in & Clean B/Ls",
+      lead: "Keep carrier draft Bills of Lading aligned with Packing List weights, package tallies, LC latest shipment cut-offs, and prepaid/collect freight terms while tracking live canal disruptions.",
+      standards: "IMO SOLAS Ch. VI Reg. 2 (VGM) · UCP 600 Art. 20 & 27 · JNPT Form 13 · EU ICS2",
+      footerLabel: "Active ocean lane",
+      footerMetric: `${c.originCode} -> ${c.destCode} · ${c.grossWeightKg} kg (${c.packages} pkgs)`,
+      footerCta: "Check Live Port Congestion",
+      footerHref: "/ports",
+      cards: [
+        { title: "Prevent SOLAS VGM & B/L weight conflicts", body: "Detect Packing List vs. Bill of Lading gross weight discrepancies (e.g., 140 kg delta) before EGM filing or bank refusal.", href: "/workbench", action: "Audit B/L fields" },
+        { title: "Live Red Sea, Suez & terminal advisories", body: "Pull verified public maritime alerts, compare Cape vs. Suez delays, and generate proactive delay notices for buyers & banks.", href: "/ports", action: "Run live corridor check" },
+        { title: "Track every port milestone & free-time clock", body: "Expand Origin Port Gate-In and Destination Release stages to manage Form 13 cut-offs, ICS2 ENS, and container detention.", href: "/tracker", action: "Inspect port stages" },
+      ],
+    },
+    banker: {
+      badge: "Trade Finance / Bank Examiner",
+      headline: "Deterministic UCP 600 & ISBP 821 pre-examination",
+      lead: "Review exact Decimal tolerance math, 21-day presentation cut-offs, Field 45A correspondence, Clean On Board compliance, and RBI EDPMS closure readiness with zero LLM arithmetic.",
+      standards: "ICC UCP 600 (Arts. 6, 14, 18, 20, 27, 28) · ISBP 821 · RBI FEMA / EDPMS",
+      footerLabel: "Presentation deadline (Art. 14c)",
+      footerMetric: `${state.report?.presentation_deadline || c.expiryDate} · ${state.report ? `${state.report.rules_passed}/${state.report.rules_checked} PASS` : "22 rules"}`,
+      footerCta: "Inspect 22-Rule Proof Trace",
+      footerHref: "/developers",
+      cards: [
+        { title: "Zero-hallucination Decimal rule audit", body: "Every amount tolerance, expiry date, and weight check runs in deterministic Python with verbatim PDF page citations.", href: "/workbench", action: "Open proof matrix" },
+        { title: "Export bank-ready compliance dossiers", body: "Download executive A4 pre-audit PDF reports and owner-grouped SWIFT MT707 amendment notices in one click.", href: "/workbench", action: "Generate PDF dossier" },
+        { title: "Stage-by-stage UCP 600 & RBI EDPMS map", body: "Trace every regulatory gate from MT700 issuance through the 5-banking-day Art. 14(b) examination window and e-BRC closure.", href: "/tracker", action: "Open Stage 7 Settlement" },
+      ],
+    },
+  };
+  const rolePanel = icpProfiles[activeRole] || icpProfiles.seller;
 
   return `
     <!-- 1. Full-Bleed Blue-Hour Container Terminal Hero -->
     <section class="photo-hero-port text-white">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 lg:py-22">
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
           <!-- Left Copy & 2 Clean CTAs -->
           <div class="lg:col-span-6 space-y-6">
-            <h1 class="display-h1 font-display font-bold text-4xl sm:text-5xl lg:text-[54px] leading-[1.08] text-white">
+            <h1 class="display-h1 font-display font-bold text-4xl sm:text-5xl lg:text-[52px] leading-[1.08] text-white">
               Ship across borders without delays or surprise fees.
             </h1>
-            <p class="text-base sm:text-lg text-slate-200 leading-relaxed max-w-[52ch]">
-              ClearPort helps both exporters and importers verify shipping documents, track cargo port-to-port, check live route disruptions, and uncover hidden cost savings.
+            <p class="text-base sm:text-lg text-slate-200 leading-relaxed max-w-[54ch]">
+              ClearPort gives exporters, importers, customs brokers, forwarders, and trade banks stage-by-stage visibility from factory gate to settlement — backed by 22 deterministic UCP 600 &amp; Indian Customs compliance checks.
             </p>
             <div class="flex flex-wrap items-center gap-3.5 pt-2">
-              <a href="/workbench" data-nav="/workbench" class="btn-tactile inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold text-sm">
-                <span>Audit your documents</span>
+              <a href="/tracker" data-nav="/tracker" class="btn-tactile inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold text-sm">
+                <span>Explore 7-stage tracker</span>
               </a>
-              <a href="/tracker" data-nav="/tracker" class="btn-tactile inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-lg border border-white/30 bg-white/10 hover:bg-white/20 text-white font-semibold text-sm">
-                <span>Track live shipment</span>
+              <a href="/workbench" data-nav="/workbench" class="btn-tactile inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-lg border border-white/30 bg-white/10 hover:bg-white/20 text-white font-semibold text-sm">
+                <span>Audit shipping PDFs</span>
               </a>
             </div>
           </div>
@@ -1556,7 +2037,7 @@ function viewOverview() {
                     </div>
                     <h2 class="font-display font-bold text-lg text-ocean-navy">Preparing Pune to Rotterdam trade dossier</h2>
                     <progress class="pipeline-progress" aria-label="Loading shipment overview"></progress>
-                    <p class="text-xs text-slate-500">Running 20-rule document compliance and corridor calculations.</p>
+                    <p class="text-xs text-slate-500">Running 22-rule UCP 600, SOLAS VGM, and Indian Customs compliance checks.</p>
                   </div>`
                 : `<div class="card-float p-6 sm:p-7 text-slate-900 space-y-5">
               <!-- Card Header -->
@@ -1584,15 +2065,16 @@ function viewOverview() {
                 </div>
               </div>
 
-              <!-- 6-Stage Horizontal Port-to-Port Progress Bar -->
+              <!-- 7-Stage Clickable Factory-to-Bank Progress Strip -->
               <div>
                 <div class="flex items-center justify-between text-xs mb-2">
-                  <span class="font-semibold text-ocean-navy">Port-to-Port Progress</span>
-                  <span class="font-medium text-brand tabular-nums">Stage ${activeStageIdx + 1} of 6 &middot; ${escapeHtml(stages[activeStageIdx].short)}</span>
+                  <span class="font-semibold text-ocean-navy">Factory-to-Bank Progress (Click any stage to expand)</span>
+                  <span class="font-medium text-brand tabular-nums">Stage ${activeStageIdx + 1}/7</span>
                 </div>
-                <div class="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                <div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
                   ${stages
                     .map((st, idx) => {
+                      const microLabels = ["LC", "Factory", "Customs", "Port/BL", "Transit", "Arrival", "Bank"];
                       const barCls =
                         st.state === "done"
                           ? "bg-emerald-600"
@@ -1610,9 +2092,9 @@ function viewOverview() {
                             : "text-brand font-semibold"
                           : "text-slate-600";
                       return `
-                        <button type="button" data-open-stage="${idx}" class="text-left group min-h-[44px] py-1.5 flex flex-col justify-center focus-visible:outline-brand rounded">
+                        <button type="button" data-open-stage="${idx}" title="${escapeHtml(st.title)}" class="text-left group min-h-[44px] py-1 flex flex-col justify-center focus-visible:outline-brand rounded">
                           <div class="h-2 rounded-full ${barCls} transition-opacity group-hover:opacity-80"></div>
-                          <span class="block text-[11px] ${lblCls} mt-1.5 truncate">${escapeHtml(st.short)}</span>
+                          <span class="block text-[11px] ${lblCls} mt-1.5 truncate">${escapeHtml(microLabels[idx] || st.short)}</span>
                         </button>`;
                     })
                     .join("")}
@@ -1631,10 +2113,10 @@ function viewOverview() {
                   }" aria-hidden="true">${docsClean ? "✓" : "!"}</span>
                   <div class="min-w-0">
                     <span class="text-xs font-semibold block ${docsClean ? "text-emerald-950" : "text-red-950"}">
-                      ${docsClean ? "Documents Cleared" : `${eff?.active.length || 0} Document Issues Found`}
+                      ${docsClean ? `${state.report.rules_passed}/${state.report.rules_checked} Rules Cleared` : `${eff?.active.length || 0} Compliance Issues Found`}
                     </span>
                     <span class="text-xs ${docsClean ? "text-emerald-800" : "text-red-800"}">
-                      ${docsClean ? "LC, Invoice, Packing List & B/L verified" : "Fix dates, weight, specs & HS inline"}
+                      ${docsClean ? "UCP 600, SOLAS VGM & ICEGATE verified" : "Fix dates, weight, specs & HS inline"}
                     </span>
                   </div>
                 </a>
@@ -1670,9 +2152,9 @@ function viewOverview() {
                     }
                   </span>
                 </div>
-                <a href="/tracker" data-nav="/tracker" class="text-xs font-semibold text-brand hover:underline whitespace-nowrap">
-                  View full tracker
-                </a>
+                <button type="button" data-open-stage="1" class="min-h-[44px] sm:min-h-[36px] px-1 text-xs font-semibold text-brand hover:underline whitespace-nowrap">
+                  Expand Factory Dispatch
+                </button>
               </div>
             </div>`
             }
@@ -1681,7 +2163,7 @@ function viewOverview() {
       </div>
     </section>
 
-    <!-- 1B. Personalized Workspace Banner (Guest Guided Preview vs. Signed-In Personal Workspace) -->
+    <!-- 1B. Personalized Workspace & Regulatory Compliance Banner -->
     <section class="bg-mist border-b border-hairline">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         ${
@@ -1695,53 +2177,61 @@ function viewOverview() {
                 <a href="/workspace" data-nav="/workspace" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold inline-flex items-center">
                   My Workspace (${Number(state.auth.savedCount || 0)} saved)
                 </a>
+                <button type="button" data-open-compliance class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-slate-700 text-xs font-semibold">
+                  Standards &amp; Privacy
+                </button>
                 <button type="button" data-open-copilot class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold">
-                  Talk to ClearPort AI
+                  Ask AI / Upload Doc
                 </button>
               </div>`
             : `<div class="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm text-slate-700">
                 <span class="px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-xs font-semibold">Interactive Preview</span>
-                <span>Exploring the live Pune to Rotterdam sample shipment. Create a free workspace tailored to your role to upload your own PDFs and save audits.</span>
+                <span>Exploring the live Pune to Rotterdam shipment. Sign in free for your own role workspace, or upload any PDF/photo directly in ClearPort AI.</span>
               </div>
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <button type="button" data-open-auth="register" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
                   Create Free Account
                 </button>
+                <button type="button" data-open-compliance class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-slate-700 text-xs font-semibold">
+                  Regulations &amp; Privacy
+                </button>
                 <button type="button" data-open-copilot class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">
-                  Talk to ClearPort AI
+                  Ask AI / Upload Doc
                 </button>
               </div>`
         }
       </div>
     </section>
 
-    <!-- 2. Built for Both Sides of Every Shipment (Interactive Seller / Buyer Bento) -->
+    <!-- 2. Built for Every Stakeholder in Global Trade (Interactive 5-ICP Hub) -->
     <section class="bg-white border-b border-hairline">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 space-y-10">
-        <div class="flex flex-col md:flex-row md:items-end justify-between gap-6">
-          <div class="space-y-3 max-w-xl">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-22 space-y-8">
+        <div class="space-y-4">
+          <div class="space-y-2.5 max-w-2xl">
             <h2 class="display-h2 font-display font-bold text-3xl sm:text-4xl text-ocean-navy leading-tight">
-              Built for both sides of every shipment
+              Built for every stakeholder on the shipment
             </h2>
             <p class="text-base text-slate-600 leading-relaxed">
-              Whether you are exporting goods and collecting payment under a Letter of Credit, or importing cargo and clearing destination customs, ClearPort adapts every check to your side of the trade.
+              Select your role below. ClearPort tailors stage-by-stage checklists, compliance rules, and AI answers to your exact operational responsibilities.
             </p>
           </div>
 
-          <div role="group" aria-label="Switch Exporter or Importer view" class="inline-flex items-center bg-mist p-1 rounded-lg border border-hairline self-start md:self-auto">
-            <button type="button" data-set-role="seller" aria-pressed="${isSeller}" class="role-pill btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-md text-sm font-semibold">
-              Exporter (Seller)
-            </button>
-            <button type="button" data-set-role="buyer" aria-pressed="${!isSeller}" class="role-pill btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-md text-sm font-semibold">
-              Importer (Buyer)
-            </button>
+          <div role="group" aria-label="Select your Ideal Customer Profile trade role" class="flex flex-wrap items-center gap-1.5 bg-mist p-1.5 rounded-xl border border-hairline">
+            ${Object.entries(ROLE_LABELS)
+              .map(
+                ([roleKey, label]) => `
+              <button type="button" data-set-role="${roleKey}" aria-pressed="${activeRole === roleKey}" class="role-pill btn-tactile min-h-[44px] sm:min-h-[40px] px-3.5 rounded-lg text-xs sm:text-sm font-semibold">
+                ${escapeHtml(label)}
+              </button>`
+              )
+              .join("")}
           </div>
         </div>
 
         <!-- Asymmetric Enterprise Bento Grid -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <!-- Primary Outcome Card -->
-          <div class="lg:col-span-5 bg-mist border border-hairline rounded-xl p-7 flex flex-col justify-between gap-8">
+          <!-- Primary ICP Outcome Card -->
+          <div class="lg:col-span-5 bg-mist border border-hairline rounded-xl p-7 flex flex-col justify-between gap-6">
             <div class="space-y-4">
               <span class="inline-flex items-center px-3 py-1 rounded-md bg-brand-soft text-brand text-xs font-semibold">
                 ${escapeHtml(rolePanel.badge)}
@@ -1752,8 +2242,12 @@ function viewOverview() {
               <p class="text-sm sm:text-base text-slate-600 leading-relaxed">
                 ${escapeHtml(rolePanel.lead)}
               </p>
+              <div class="p-3 rounded-lg bg-white border border-hairline text-xs">
+                <span class="font-semibold text-ocean-navy block">Governing Standards Monitored</span>
+                <span class="text-slate-600 font-mono text-[11px] block mt-0.5">${escapeHtml(rolePanel.standards)}</span>
+              </div>
             </div>
-            <div class="pt-5 border-t border-hairline flex flex-wrap items-center justify-between gap-3">
+            <div class="pt-4 border-t border-hairline flex flex-wrap items-center justify-between gap-3">
               <div>
                 <span class="text-xs text-slate-500 block">${escapeHtml(rolePanel.footerLabel)}</span>
                 <span class="font-display font-bold text-base text-emerald-700 tabular-nums">${escapeHtml(rolePanel.footerMetric)}</span>
@@ -1764,7 +2258,7 @@ function viewOverview() {
             </div>
           </div>
 
-          <!-- Right 3 Capability Cards (2 Top + 1 Full-Width Bottom) -->
+          <!-- Right 3 Capability Cards -->
           <div class="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-5">
             ${rolePanel.cards
               .map(
@@ -1785,48 +2279,53 @@ function viewOverview() {
 
     <!-- 3. How ClearPort Works in 3 Clear Steps -->
     <section class="bg-mist border-b border-hairline">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 space-y-10">
-        <div class="space-y-3 max-w-xl">
-          <h2 class="display-h2 font-display font-bold text-3xl sm:text-4xl text-ocean-navy leading-tight">
-            How ClearPort works in 3 clear steps
-          </h2>
-          <p class="text-base text-slate-600 leading-relaxed">
-            No ERP integration or complex onboarding. Drop your shipping PDFs and get instant clarity across documents, routes, and costs.
-          </p>
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-22 space-y-10">
+        <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div class="space-y-3 max-w-xl">
+            <h2 class="display-h2 font-display font-bold text-3xl sm:text-4xl text-ocean-navy leading-tight">
+              How ClearPort works in 3 clear steps
+            </h2>
+            <p class="text-base text-slate-600 leading-relaxed">
+              No ERP integration or complex onboarding. Drop your shipping PDFs or ask ClearPort AI directly for instant compliance clarity across every stage.
+            </p>
+          </div>
+          <button type="button" data-open-compliance class="btn-tactile self-start md:self-auto min-h-[44px] sm:min-h-[40px] px-4 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">
+            22 Deterministic Rules &middot; Zero Retention (store=False)
+          </button>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
           <a href="/workbench" data-nav="/workbench" class="card-surface hover:border-brand p-7 flex flex-col justify-between gap-6 transition-colors">
             <div class="space-y-3">
               <div class="w-10 h-10 rounded-lg bg-brand-soft text-brand flex items-center justify-center font-display font-bold text-base">1</div>
-              <h3 class="font-display font-bold text-lg text-ocean-navy">Drop your shipping PDFs</h3>
+              <h3 class="font-display font-bold text-lg text-ocean-navy">Upload PDFs or attach in AI chat</h3>
               <p class="text-sm text-slate-600 leading-relaxed">
-                Upload your Letter of Credit, Commercial Invoice, Packing List, and Ocean Bill of Lading in seconds — or explore our pre-loaded Pune to Rotterdam shipment.
+                Audit full LC, Commercial Invoice, Packing List, and Ocean B/L packets — or attach a single PDF/photo inside ClearPort AI for immediate compliance answers.
               </p>
             </div>
-            <span class="text-xs font-medium text-emerald-700">✓ Zero document retention &middot; Instant PDF check</span>
-          </a>
-
-          <a href="/ports" data-nav="/ports" class="card-surface hover:border-brand p-7 flex flex-col justify-between gap-6 transition-colors">
-            <div class="space-y-3">
-              <div class="w-10 h-10 rounded-lg bg-brand-soft text-brand flex items-center justify-center font-display font-bold text-base">2</div>
-              <h3 class="font-display font-bold text-lg text-ocean-navy">Fix issues &amp; check live routes</h3>
-              <p class="text-sm text-slate-600 leading-relaxed">
-                Correct late dates, weight mismatches, omitted grades, or HS conflicts inline, and check live Red Sea, Suez, and port congestion advisories.
-              </p>
-            </div>
-            <span class="text-xs font-medium text-emerald-700">✓ Exact banking rules &middot; Live web route updates</span>
+            <span class="text-xs font-medium text-emerald-700">✓ Zero document retention &middot; Magic-byte &amp; 422 guards</span>
           </a>
 
           <a href="/tracker" data-nav="/tracker" class="card-surface hover:border-brand p-7 flex flex-col justify-between gap-6 transition-colors">
             <div class="space-y-3">
-              <div class="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center font-display font-bold text-base">3</div>
-              <h3 class="font-display font-bold text-lg text-ocean-navy">Ship on time &amp; protect every margin</h3>
+              <div class="w-10 h-10 rounded-lg bg-brand-soft text-brand flex items-center justify-center font-display font-bold text-base">2</div>
+              <h3 class="font-display font-bold text-lg text-ocean-navy">Expand every Factory-to-Bank stage</h3>
               <p class="text-sm text-slate-600 leading-relaxed">
-                Download a bank-ready compliance PDF report, send ready-made amendment notices, track all 6 stages to arrival, and recover every rupee of duty remission.
+                Click any milestone — from Factory Dispatch (E-Way Bill, GST LUT, weighment) to ICEGATE Customs, SOLAS VGM, Ocean Transit, and RBI EDPMS — to inspect every required step.
               </p>
             </div>
-            <span class="text-xs font-medium text-emerald-700">✓ Bank-ready PDF report &middot; Shared buyer/seller checklist</span>
+            <span class="text-xs font-medium text-emerald-700">✓ Tailored to all 5 trade personas &middot; Statutory citations</span>
+          </a>
+
+          <a href="/savings" data-nav="/savings" class="card-surface hover:border-brand p-7 flex flex-col justify-between gap-6 transition-colors">
+            <div class="space-y-3">
+              <div class="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center font-display font-bold text-base">3</div>
+              <h3 class="font-display font-bold text-lg text-ocean-navy">Fix inline &amp; protect every margin</h3>
+              <p class="text-sm text-slate-600 leading-relaxed">
+                Correct mismatches inline, download a bank-ready compliance PDF report, monitor live Suez/port alerts, and protect RoDTEP duty credits &amp; 110% marine cover.
+              </p>
+            </div>
+            <span class="text-xs font-medium text-emerald-700">✓ Bank-ready PDF report &middot; DPDP/GDPR data control</span>
           </a>
         </div>
       </div>
@@ -1834,7 +2333,7 @@ function viewOverview() {
 
     <!-- 4. Aerial Container Ship — Where You Save Money on Every Container (100% Live Computed Figures) -->
     <section class="photo-corridor-vessel text-white">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 space-y-10">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-22 space-y-10">
         <div class="space-y-3 max-w-2xl">
           <h2 class="display-h2 font-display font-bold text-3xl sm:text-4xl leading-tight">
             Where you save money on every container
@@ -1847,13 +2346,13 @@ function viewOverview() {
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div class="rounded-xl bg-ocean-deep/75 border border-white/15 p-6 space-y-2">
             <span class="text-xs font-medium text-emerald-300 block">Bank Discrepancy Fees</span>
-            <p class="font-display font-bold text-3xl text-white tabular-nums">${eff ? fmtMoneyWhole(eff.bankFee, "USD") : "$0"}</p>
+            <p class="font-display font-bold text-3xl text-white tabular-nums">${eff ? fmtMoneyWhole(eff.bankFee, "USD") : "Calculating…"}</p>
             <p class="text-xs text-slate-300 leading-relaxed">Avoided per Letter of Credit presentation by catching mismatched clauses before bank submission.</p>
           </div>
 
           <div class="rounded-xl bg-ocean-deep/75 border border-white/15 p-6 space-y-2">
             <span class="text-xs font-medium text-emerald-300 block">RoDTEP Duty Remission</span>
-            <p class="font-display font-bold text-3xl text-white tabular-nums">${eff ? fmtMoneyWhole(eff.rodtepRisk, "USD") : "$0"}</p>
+            <p class="font-display font-bold text-3xl text-white tabular-nums">${eff ? fmtMoneyWhole(eff.rodtepRisk, "USD") : "Calculating…"}</p>
             <p class="text-xs text-slate-300 leading-relaxed">Export duty credit protected on your Indian Shipping Bill by verifying 8-digit HS &amp; RoDTEP intent.</p>
           </div>
 
@@ -1866,23 +2365,23 @@ function viewOverview() {
           <div class="rounded-xl bg-ocean-deep/75 border border-white/15 p-6 space-y-2">
             <span class="text-xs font-medium text-sky-300 block">Verified Marine Cover (110%)</span>
             <p class="font-display font-bold text-3xl text-white tabular-nums">${fmtMoneyWhole(insuredCover, c.currency)}</p>
-            <p class="text-xs text-slate-300 leading-relaxed">Exact minimum insured value under UCP 600 rules so cargo claims are never under-insured.</p>
+            <p class="text-xs text-slate-300 leading-relaxed">Exact minimum insured value under UCP 600 Art. 28 rules so cargo claims are never under-insured.</p>
           </div>
         </div>
 
         <!-- Crisp White Closing CTA Banner -->
         <div class="bg-white rounded-xl p-7 sm:p-8 text-slate-900 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 shadow-xl">
           <div class="space-y-1">
-            <h3 class="font-display font-bold text-xl sm:text-2xl text-ocean-navy">Ready to ship with complete clarity?</h3>
-            <p class="text-sm text-slate-600">Audit your next shipment in seconds, fix mismatches inline, and track every port milestone.</p>
+            <h3 class="font-display font-bold text-xl sm:text-2xl text-ocean-navy">Ready to ship with complete regulatory clarity?</h3>
+            <p class="text-sm text-slate-600">Inspect every Factory-to-Bank stage, fix document discrepancies inline, or upload a PDF into ClearPort AI now.</p>
           </div>
           <div class="flex flex-wrap gap-3 shrink-0">
-            <a href="/workbench" data-nav="/workbench" class="btn-tactile inline-flex items-center justify-center min-h-[46px] px-5 rounded-lg bg-brand hover:bg-brand-hover text-white text-sm font-semibold">
-              Audit your documents
+            <a href="/tracker" data-nav="/tracker" class="btn-tactile inline-flex items-center justify-center min-h-[46px] px-5 rounded-lg bg-brand hover:bg-brand-hover text-white text-sm font-semibold">
+              Open 7-Stage Tracker
             </a>
-            <a href="/tracker" data-nav="/tracker" class="btn-tactile inline-flex items-center justify-center min-h-[46px] px-5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-sm font-semibold">
-              Track live shipment
-            </a>
+            <button type="button" data-open-copilot class="btn-tactile inline-flex items-center justify-center min-h-[46px] px-5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-sm font-semibold">
+              Ask AI / Upload File
+            </button>
           </div>
         </div>
       </div>
@@ -1891,7 +2390,7 @@ function viewOverview() {
 }
 
 // ---------------------------------------------------------------------------
-// VIEW 2: /tracker (Complete End-to-End 6-Stage Buyer & Seller Shipment Tracker)
+// VIEW 2: /tracker (Stitch-Grounded Expandable 7-Stage Factory-to-Bank Command View)
 // ---------------------------------------------------------------------------
 
 function viewTracker() {
@@ -1903,27 +2402,16 @@ function viewTracker() {
 
   const c = deriveCorridor(report);
   const stages = buildLifecycleStages(report, eff, c);
-  const selIdx = Math.max(0, Math.min(stages.length - 1, state.trackerStage));
-  const activeStage = stages[selIdx];
   const liveDem = computeClientDemurrage(state.routeIntelForm);
   const docsClean = eff.status === "CLEAR";
-  const isSeller = state.role === "seller";
-
-  const checklist = isSeller
-    ? [
-        { done: !eff.active.some((d) => d.id === "UCP-001"), label: `Ship cargo on or before LC deadline (${c.latestShipDate})`, fixTab: "reaudit" },
-        { done: !eff.active.some((d) => d.id === "UCP-005"), label: "Match Commercial Invoice goods description to LC specifications", fixTab: "reaudit" },
-        { done: !eff.active.some((d) => d.id === "UCP-006A"), label: "Verify Packing List and Bill of Lading gross weight match exactly", fixTab: "reaudit" },
-        { done: !eff.active.some((d) => d.id === "IND-001" || d.id === "IND-002"), label: `Confirm 8-digit HS code (${c.hsCode}) and print RoDTEP claim on invoice`, fixTab: "reaudit" },
-        { done: Boolean(state.routeIntelResult), label: `Check live port congestion at ${c.originShort} & ${c.destShort}`, href: "/ports" },
-      ]
-    : [
-        { done: docsClean, label: "Verify supplier documents pass all 20 UCP 600 banking checks before payment", href: "/workbench" },
-        { done: !eff.active.some((d) => d.id === "UCP-007E"), label: "Confirm Ocean Bill of Lading is stamped Clean On Board", href: "/workbench" },
-        { done: !eff.active.some((d) => d.id === "UCP-007D"), label: `Confirm freight terms (${c.freightTerms}) align with ${c.incotermCode}`, href: "/savings" },
-        { done: Boolean(state.routeIntelResult), label: `Review live ${c.midpointLabel} / ${c.destShort} congestion & demurrage exposure`, href: "/ports" },
-        { done: Boolean(state.advisoryResult), label: `Verify 110% marine cargo insurance (${fmtMoneyWhole(c.amount * 1.1, c.currency)}) & destination duties`, href: "/savings" },
-      ];
+  const activeRole = VALID_ROLES.has(state.role) ? state.role : "seller";
+  const allExpanded = stages.every((_, i) => state.expandedStages.has(i));
+  const evals = report.rule_evaluations || [];
+  const regGroups = [
+    ["ICC UCP 600 & ISBP 821", evals.filter((e) => e.category === "UCP 600" || e.category === "ISBP 821" || e.category === "Completeness")],
+    ["Incoterms 2020", evals.filter((e) => e.category === "Incoterms 2020")],
+    ["CBIC ICEGATE / DGFT", evals.filter((e) => e.category === "ICEGATE / DGFT")],
+  ];
 
   return `
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
@@ -1932,41 +2420,54 @@ function viewTracker() {
         <div class="space-y-1.5">
           <div class="flex flex-wrap items-center gap-2">
             <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${docsClean ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}">
-              ${docsClean ? "Cleared for Transit & Settlement" : `Hold at Stage 2 · ${eff.active.length} Document Issue(s)`}
+              ${docsClean ? "All 22 Compliance Checks Cleared" : `${eff.active.length} Compliance Blocker(s) Active`}
             </span>
             <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-brand-soft text-brand">
-              Viewing as ${isSeller ? "Exporter (Seller)" : "Importer (Buyer)"}
+              Viewing as ${escapeHtml(ROLE_LABELS[activeRole] || "Exporter (Seller)")}
             </span>
           </div>
           <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">
-            ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)} — Complete Shipment Tracker
+            ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)} — 7-Stage Factory-to-Bank Tracker
           </h1>
           <p class="text-sm text-slate-600">
             ${escapeHtml(c.beneficiaryShort)} to ${escapeHtml(c.applicantShort)} &middot; LC <span class="font-mono text-ocean-navy">${escapeHtml(c.lcNumber)}</span> &middot; <span class="font-mono tabular-nums text-ocean-navy">${fmtMoney(c.amount, c.currency)}</span>
           </p>
         </div>
 
-        <div class="no-print flex flex-wrap gap-2">
-          <button type="button" data-quick-scenario="${docsClean ? "trapped" : "clean"}" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">
+        <div class="no-print flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
+          <button type="button" data-quick-scenario="${docsClean ? "trapped" : "clean"}" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold whitespace-nowrap">
             ${docsClean ? "Load 4-Issue Sample" : "Preview Cleared Shipment"}
           </button>
-          <button type="button" data-download-pdf ${state.pdfExportBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+          <button type="button" data-download-pdf ${state.pdfExportBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold whitespace-nowrap">
             ${state.pdfExportBusy ? "Generating PDF…" : "Download PDF Report"}
           </button>
         </div>
       </div>
 
-      <!-- Interactive 6-Stage End-to-End Port-to-Door Stepper -->
-      <section class="card-surface p-5 sm:p-6 space-y-5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="font-display font-bold text-base text-ocean-navy">End-to-End Shipment Lifecycle (Click any stage to inspect)</h2>
-          <span class="text-xs font-mono text-slate-500 tabular-nums">Presentation Cutoff: ${escapeHtml(report.presentation_deadline || "—")}</span>
+      <!-- 5-ICP Stakeholder Switcher + Compact 7-Stage Jump Strip -->
+      <section class="card-surface p-4 sm:p-5 space-y-4">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div role="group" aria-label="Switch trade stakeholder perspective" class="flex flex-wrap items-center gap-1.5 bg-mist p-1 rounded-lg border border-hairline">
+            ${Object.entries(ROLE_LABELS)
+              .map(
+                ([roleKey, label]) => `
+              <button type="button" data-set-role="${roleKey}" aria-pressed="${activeRole === roleKey}" class="role-pill btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-md text-xs font-semibold">
+                ${escapeHtml(label)}
+              </button>`
+              )
+              .join("")}
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" id="tracker-toggle-all" aria-expanded="${allExpanded}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">
+              ${allExpanded ? "Collapse All Stages" : "Expand All 7 Stages"}
+            </button>
+          </div>
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
           ${stages
             .map((st, idx) => {
-              const selected = idx === selIdx;
+              const isOpen = state.expandedStages.has(idx);
               const dotCls =
                 st.state === "done"
                   ? "bg-emerald-600"
@@ -1978,155 +2479,296 @@ function viewTracker() {
                   ? "bg-amber-500"
                   : "bg-slate-300";
               return `
-                <button type="button" data-tracker-stage="${idx}" class="btn-tactile text-left p-3.5 rounded-lg border transition-colors ${
-                  selected ? "border-brand bg-brand-soft/60" : "border-hairline bg-white hover:border-slate-300"
+                <button type="button" data-jump-stage-card="${idx}" class="btn-tactile text-left p-2.5 rounded-lg border transition-colors ${
+                  isOpen ? "border-brand bg-brand-soft/60" : "border-hairline bg-white hover:border-slate-300"
                 }">
-                  <div class="flex items-center justify-between gap-1.5 mb-2">
-                    <span class="w-2.5 h-2.5 rounded-full ${dotCls}"></span>
-                    <span class="text-[11px] font-medium text-slate-500">Step ${idx + 1}</span>
+                  <div class="flex items-center justify-between gap-1 mb-1">
+                    <span class="w-2 h-2 rounded-full ${dotCls}"></span>
+                    <span class="text-[10px] font-mono text-slate-500 tabular-nums">${st.opsDone}/${st.totalSteps}</span>
                   </div>
-                  <p class="font-display font-semibold text-xs sm:text-sm text-ocean-navy truncate">${escapeHtml(st.short)}</p>
-                  <p class="text-[11px] mt-0.5 truncate ${
+                  <p class="font-display font-semibold text-xs text-ocean-navy truncate">${st.stageNum}. ${escapeHtml(st.short)}</p>
+                  <p class="text-[10px] truncate mt-0.5 ${
                     st.state === "done" ? "text-emerald-700" : st.state === "hold" ? "text-red-700" : st.state === "warn" ? "text-amber-700" : "text-slate-500"
                   }">${escapeHtml(st.badge)}</p>
                 </button>`;
             })
             .join("")}
         </div>
-
-        <!-- Active Stage Detail Drawer -->
-        <div class="rounded-xl bg-mist border border-hairline p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
-          <div class="lg:col-span-8 space-y-3">
-            <div class="flex flex-wrap items-center gap-2">
-              <h3 class="font-display font-bold text-lg text-ocean-navy">${escapeHtml(activeStage.title)}</h3>
-              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                activeStage.state === "done"
-                  ? "bg-emerald-100 text-emerald-800"
-                  : activeStage.state === "hold"
-                  ? "bg-red-100 text-red-800"
-                  : activeStage.state === "warn"
-                  ? "bg-amber-100 text-amber-800"
-                  : "bg-brand-soft text-brand"
-              }">${escapeHtml(activeStage.badge)}</span>
-            </div>
-            <p class="text-sm text-slate-700 leading-relaxed max-w-[65ch]">${escapeHtml(activeStage.summary)}</p>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-              ${activeStage.metrics
-                .map(
-                  ([k, v]) => `
-                <div class="bg-white border border-hairline rounded-lg p-3">
-                  <span class="text-[11px] text-slate-500 block">${escapeHtml(k)}</span>
-                  <span class="font-mono font-semibold text-xs text-ocean-navy tabular-nums">${escapeHtml(v)}</span>
-                </div>`
-                )
-                .join("")}
-            </div>
-          </div>
-          <div class="lg:col-span-4 flex lg:justify-end">
-            <button type="button" id="tracker-stage-cta" class="btn-tactile w-full lg:w-auto min-h-[44px] px-5 rounded-lg bg-brand hover:bg-brand-hover text-white text-sm font-semibold">
-              ${escapeHtml(activeStage.ctaLabel)}
-            </button>
-          </div>
-        </div>
       </section>
 
-      <!-- Bottom Split: Live Ocean Route Map + Role Action Checklist & Cost Savings -->
+      <!-- Stitch 2-Column Command Layout: 8-Col Expandable 7-Stage Lifecycle + 4-Col Right Command Rail -->
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div class="lg:col-span-7 space-y-6">
-          <!-- Interactive Maritime Route Card -->
-          <div class="rounded-xl bg-ocean-navy text-white p-6 space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-2">
+        <!-- Left Main Column: 7 Individually Expandable Native <details> Stage Cards -->
+        <section class="lg:col-span-8 space-y-3" aria-label="Expandable 7-stage shipment lifecycle">
+          <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+            <h2 class="font-display font-bold text-base text-ocean-navy">
+              Click any stage to expand sub-steps, role actions &amp; regulations
+            </h2>
+            <span class="text-xs font-mono text-slate-500 tabular-nums">Presentation Cutoff: ${escapeHtml(report.presentation_deadline || "—")}</span>
+          </div>
+
+          ${stages
+            .map((st, idx) => {
+              const isOpen = state.expandedStages.has(idx);
+              const guidance = st.roleGuidance[activeRole] || st.roleGuidance.seller;
+              const dotCls =
+                st.state === "done"
+                  ? "bg-emerald-600"
+                  : st.state === "hold"
+                  ? "bg-red-600"
+                  : st.state === "active"
+                  ? "bg-brand"
+                  : st.state === "warn"
+                  ? "bg-amber-500"
+                  : "bg-slate-300";
+              const badgeCls =
+                st.state === "done"
+                  ? "bg-emerald-100 text-emerald-800"
+                  : st.state === "hold"
+                  ? "bg-red-100 text-red-800"
+                  : st.state === "warn"
+                  ? "bg-amber-100 text-amber-800"
+                  : st.state === "active"
+                  ? "bg-brand-soft text-brand"
+                  : "bg-slate-100 text-slate-600";
+              const pct = st.totalSteps > 0 ? Math.round((st.opsDone / st.totalSteps) * 100) : 0;
+              const stageAiPrompt = `I am the ${ROLE_LABELS[activeRole] || "Exporter"} at Stage ${st.stageNum} (${st.title}) on LC ${c.lcNumber} (${c.originShort} to ${c.destShort}). Walk me through the exact compliance steps, documents, and risks here.`;
+
+              return `
+                <details id="stage-card-${idx}" data-stage-details="${idx}" class="stage-accordion-card" ${isOpen ? "open" : ""}>
+                  <summary class="stage-accordion-summary">
+                    <div class="flex items-center gap-3 min-w-0">
+                      <svg class="stage-chevron" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" />
+                      </svg>
+                      <span class="w-2.5 h-2.5 rounded-full ${dotCls} shrink-0" aria-hidden="true"></span>
+                      <div class="min-w-0">
+                        <span class="font-display font-bold text-sm sm:text-base text-ocean-navy block truncate">
+                          Stage ${st.stageNum}: ${escapeHtml(st.title)}
+                        </span>
+                        <span class="text-xs text-slate-500 block truncate mt-0.5">${escapeHtml(st.subtitle)}</span>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span class="hidden sm:inline-block font-mono text-[11px] text-slate-500 tabular-nums">${st.opsDone}/${st.totalSteps} ready (${pct}%)</span>
+                      <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${badgeCls}">${escapeHtml(st.badge)}</span>
+                    </div>
+                  </summary>
+
+                  <div class="px-5 pb-5 pt-2 border-t border-hairline bg-mist/40 space-y-4">
+                    <!-- 1. Operational & Deterministic Compliance Sub-Steps -->
+                    <div class="space-y-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <h3 class="font-display font-bold text-xs text-ocean-navy">Steps &amp; Compliance Checks in Stage ${st.stageNum}</h3>
+                        <span class="font-mono text-[11px] text-slate-500 tabular-nums">${st.passedRules.length}/${Math.max(1, st.checkedRules.length)} deterministic rules passed</span>
+                      </div>
+                      <ul class="space-y-2">
+                        ${st.subSteps
+                          .map((sub) => {
+                            if (sub.kind === "rule") {
+                              const pillCls =
+                                sub.status === "PASS"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : sub.status === "BLOCKER"
+                                  ? "bg-red-100 text-red-800"
+                                  : "bg-slate-100 text-slate-600";
+                              return `
+                                <li class="p-3 rounded-lg bg-white border ${sub.status === "BLOCKER" ? "border-red-200" : "border-hairline"} flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 text-xs">
+                                  <div class="space-y-1 min-w-0">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                      <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold ${pillCls}">${escapeHtml(sub.status)}</span>
+                                      <span class="font-semibold text-ocean-navy">${escapeHtml(sub.label)}</span>
+                                      <span class="font-mono text-[10px] text-slate-500">${escapeHtml(sub.regulation)}</span>
+                                    </div>
+                                    <p class="text-slate-600 leading-relaxed">${escapeHtml(sub.detail)}</p>
+                                  </div>
+                                  ${
+                                    sub.fixId
+                                      ? `<button type="button" data-fix-inline="${escapeHtml(sub.fixId)}" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Fix Inline</button>`
+                                      : `<span class="text-[11px] font-medium text-emerald-700 shrink-0">${sub.status === "PASS" ? "Verified" : "N/A"}</span>`
+                                  }
+                                </li>`;
+                            }
+                            if (sub.kind === "live_op") {
+                              return `
+                                <li class="p-3 rounded-lg bg-white border border-hairline flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 text-xs">
+                                  <div class="space-y-1 min-w-0">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                      <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold ${sub.done ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}">${sub.done ? "CHECKED" : "ACTION"}</span>
+                                      <span class="font-semibold text-ocean-navy">${escapeHtml(sub.label)}</span>
+                                      <span class="font-mono text-[10px] text-slate-500">${escapeHtml(sub.regulation)}</span>
+                                    </div>
+                                    <p class="text-slate-600 leading-relaxed">${escapeHtml(sub.detail)}</p>
+                                  </div>
+                                  <a href="/ports" data-nav="/ports" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3 rounded-lg border border-hairline bg-mist hover:border-brand text-ocean-navy text-xs font-semibold inline-flex items-center">Run Live Check</a>
+                                </li>`;
+                            }
+                            return `
+                              <li class="p-3 rounded-lg bg-white border border-hairline text-xs">
+                                <label class="flex items-start gap-3 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    data-manual-step="${escapeHtml(sub.id)}"
+                                    data-manual-default="${sub.defaultChecked ? "1" : "0"}"
+                                    ${sub.done ? "checked" : ""}
+                                    class="mt-0.5 w-4 h-4 accent-blue-600 shrink-0"
+                                  />
+                                  <div class="space-y-1 min-w-0 flex-1">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                      <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold ${sub.done ? "bg-emerald-100 text-emerald-800" : "bg-brand-soft text-brand"}">${sub.done ? "DONE" : "STEP"}</span>
+                                      <span class="font-semibold ${sub.done ? "text-slate-500 line-through" : "text-ocean-navy"}">${escapeHtml(sub.label)}</span>
+                                      <span class="font-mono text-[10px] text-slate-500">${escapeHtml(sub.regulation)}</span>
+                                    </div>
+                                    <p class="text-slate-600 leading-relaxed">${escapeHtml(sub.detail)}</p>
+                                  </div>
+                                </label>
+                              </li>`;
+                          })
+                          .join("")}
+                      </ul>
+                    </div>
+
+                    <!-- 2. Role-Specific Responsibilities Box (Adapts to All 5 ICPs) -->
+                    <div class="rounded-lg bg-white border border-brand-border p-4 space-y-2 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-display font-bold text-ocean-navy">${escapeHtml(ROLE_LABELS[activeRole] || "Exporter")} — What You Do Here</span>
+                        <span class="text-[11px] text-slate-500">Next Handoff: <strong class="text-ocean-navy">${escapeHtml(guidance.handoffTo)}</strong></span>
+                      </div>
+                      <p class="text-slate-700 leading-relaxed">${escapeHtml(guidance.ownerTask)}</p>
+                      <p class="p-2.5 rounded-md bg-amber-50 border border-amber-200 text-amber-950">
+                        <strong>Compliance Trap to Avoid:</strong> ${escapeHtml(guidance.complianceTrap)}
+                      </p>
+                    </div>
+
+                    <!-- 3. Governing Regulations & Quick Stage Actions -->
+                    <div class="space-y-3 pt-1">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-[11px] font-semibold text-slate-500 mr-1">Governing Regulations:</span>
+                        ${st.regulations
+                          .map(
+                            (reg) => `<span class="px-2.5 py-1 rounded-md bg-white border border-hairline text-[11px] font-mono text-ocean-navy" title="${escapeHtml(reg.label)}">${escapeHtml(reg.code)}</span>`
+                          )
+                          .join("")}
+                      </div>
+
+                      <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-hairline">
+                        <button type="button" data-stage-primary-cta="${idx}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+                          ${escapeHtml(st.ctaLabel)}
+                        </button>
+                        ${st.documents
+                          .slice(0, 2)
+                          .map(
+                            (doc) => `<button type="button" data-open-stage-pdf="${escapeHtml(doc.pdfKey)}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">View ${escapeHtml(doc.label)}</button>`
+                          )
+                          .join("")}
+                        <button type="button" data-ask-ai="${escapeHtml(stageAiPrompt)}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-ocean-navy hover:text-white text-ocean-navy text-xs font-semibold">
+                          Ask AI About Stage ${st.stageNum}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </details>`;
+            })
+            .join("")}
+        </section>
+
+        <!-- Right Command Rail (Deep Ocean Corridor Map + 22-Rule Compliance Score + Savings + AI Copilot) -->
+        <aside class="lg:col-span-4 space-y-5">
+          <!-- Dark Deep-Ocean-Navy Live Corridor Telemetry Card -->
+          <div class="rounded-xl bg-ocean-navy text-white p-5 space-y-4">
+            <div class="flex items-start justify-between gap-2">
               <div>
-                <h2 class="font-display font-bold text-base">Live Ocean Corridor Map</h2>
-                <p class="text-xs text-slate-300">${escapeHtml(c.originRaw)} to ${escapeHtml(c.destRaw)} via ${escapeHtml(c.midpointLabel)}</p>
+                <h2 class="font-display font-bold text-base">Live Ocean Corridor</h2>
+                <p class="text-xs text-slate-300 mt-0.5">${escapeHtml(c.originCode)} to ${escapeHtml(c.destCode)} via ${escapeHtml(c.midpointLabel)}</p>
               </div>
-              <a href="/ports" data-nav="/ports" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center">
-                Live Port &amp; Route Intel
+              <a href="/ports" data-nav="/ports" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center shrink-0">
+                Port Intel
               </a>
             </div>
-            <div class="rounded-lg bg-ocean-deep/80 border border-white/10 p-3">
+            <div class="rounded-lg bg-ocean-deep/80 border border-white/10 p-2.5">
               ${renderCorridorSvgHtml(eff, report)}
             </div>
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+                <span class="text-[10px] text-slate-400 block">Carrier &amp; Weight</span>
+                <span class="font-mono font-semibold text-white tabular-nums">${escapeHtml(c.carrier)} &middot; ${c.grossWeightKg} kg</span>
+              </div>
+              <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+                <span class="text-[10px] text-slate-400 block">Incoterm &amp; Freight</span>
+                <span class="font-mono font-semibold text-white">${escapeHtml(c.incotermCode)} &middot; ${escapeHtml(c.freightTerms)}</span>
+              </div>
+            </div>
           </div>
 
-          <!-- Shared Buyer / Seller Action Checklist -->
-          <div class="card-surface p-6 space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h2 class="font-display font-bold text-base text-ocean-navy">
-                ${isSeller ? "Exporter (Seller) Action Checklist" : "Importer (Buyer) Action Checklist"}
-              </h2>
-              <button type="button" data-set-role="${isSeller ? "buyer" : "seller"}" class="text-xs font-semibold text-brand hover:underline">
-                Switch to ${isSeller ? "Buyer" : "Seller"} view
+          <!-- Regulatory Compliance Guardrail Score Card (22 Deterministic Rules) -->
+          <div class="card-surface p-5 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h2 class="font-display font-bold text-base text-ocean-navy">Regulatory Compliance Score</h2>
+                <p class="text-xs text-slate-500">Zero-LLM deterministic verification</p>
+              </div>
+              <span class="font-mono font-bold text-base tabular-nums ${docsClean ? "text-emerald-700" : "text-red-700"}">
+                ${report.rules_passed}/${report.rules_checked}
+              </span>
+            </div>
+            <div class="space-y-2.5 text-xs">
+              ${regGroups
+                .map(([label, items]) => {
+                  const checked = items.filter((i) => i.status !== "SKIPPED");
+                  const passed = checked.filter((i) => i.status === "PASS").length;
+                  const failed = checked.filter((i) => i.status === "FAIL").length;
+                  return `
+                    <div class="p-3 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-2">
+                      <span class="font-semibold text-ocean-navy">${escapeHtml(label)}</span>
+                      <span class="font-mono tabular-nums font-semibold ${failed > 0 ? "text-red-700" : "text-emerald-700"}">
+                        ${passed}/${checked.length} PASS${failed > 0 ? ` · ${failed} FAIL` : ""}
+                      </span>
+                    </div>`;
+                })
+                .join("")}
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <button type="button" data-jump-wb-tab="proofs" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">
+                View All ${report.rule_evaluations.length} Rules
+              </button>
+              <button type="button" data-open-compliance class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-mist hover:border-brand text-slate-700 text-xs font-semibold">
+                Standards &amp; Privacy
               </button>
             </div>
-            <ul class="divide-y divide-hairline">
-              ${checklist
-                .map(
-                  (item) => `
-                <li class="py-3 flex items-center justify-between gap-3 text-sm">
-                  <div class="flex items-start gap-3 min-w-0">
-                    <span class="w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 text-xs font-bold ${
-                      item.done ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"
-                    }">${item.done ? "✓" : "•"}</span>
-                    <span class="${item.done ? "text-slate-500 line-through" : "text-slate-800"}">${escapeHtml(item.label)}</span>
-                  </div>
-                  ${
-                    item.done
-                      ? `<span class="text-xs font-medium text-emerald-700 shrink-0">Done</span>`
-                      : item.fixTab
-                      ? `<button type="button" data-jump-wb-tab="${item.fixTab}" class="text-xs font-semibold text-brand hover:underline shrink-0">Fix now</button>`
-                      : `<a href="${item.href}" data-nav="${item.href}" class="text-xs font-semibold text-brand hover:underline shrink-0">Open</a>`
-                  }
-                </li>`
-                )
-                .join("")}
-            </ul>
           </div>
-        </div>
 
-        <!-- Right Cost-Savings Ledger -->
-        <aside class="lg:col-span-5 card-surface p-6 space-y-5">
-          <div>
+          <!-- Itemized Shipment Cost-Savings Ledger -->
+          <div class="card-surface p-5 space-y-4">
             <h2 class="font-display font-bold text-base text-ocean-navy">Where This Shipment Saves Cost</h2>
-            <p class="text-xs text-slate-600 mt-1">Direct fees, duty credits, and port penalties calculated from your active documents and route assumptions.</p>
-          </div>
-          <div class="space-y-3 text-sm">
-            <div class="p-3.5 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-3">
-              <div>
-                <p class="font-semibold text-ocean-navy">Bank Discrepancy Fees</p>
-                <p class="text-xs text-slate-500">Eliminated by fixing LC mismatches pre-submission</p>
+            <div class="space-y-2.5 text-xs">
+              <div class="p-3 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-2">
+                <span class="font-medium text-ocean-navy">Bank Discrepancy Fees</span>
+                <span class="font-mono font-bold text-ocean-navy tabular-nums">${fmtMoney(eff.bankFee, "USD")}</span>
               </div>
-              <span class="font-mono font-bold text-ocean-navy tabular-nums">${fmtMoney(eff.bankFee, "USD")}</span>
-            </div>
-            <div class="p-3.5 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-3">
-              <div>
-                <p class="font-semibold text-ocean-navy">Indian RoDTEP Duty Credit</p>
-                <p class="text-xs text-slate-500">~1% remission protected via HS &amp; invoice clause</p>
+              <div class="p-3 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-2">
+                <span class="font-medium text-ocean-navy">Indian RoDTEP Credit</span>
+                <span class="font-mono font-bold text-emerald-700 tabular-nums">${fmtMoney(eff.rodtepRisk, "USD")}</span>
               </div>
-              <span class="font-mono font-bold text-emerald-700 tabular-nums">${fmtMoney(eff.rodtepRisk, "USD")}</span>
-            </div>
-            <div class="p-3.5 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-3">
-              <div>
-                <p class="font-semibold text-ocean-navy">Port Demurrage &amp; Detention (${state.routeIntelForm.delay_days}d)</p>
-                <p class="text-xs text-slate-500">Estimated savings by avoiding customs/berth hold</p>
+              <div class="p-3 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-2">
+                <span class="font-medium text-ocean-navy">Demurrage Avoided (${state.routeIntelForm.delay_days}d)</span>
+                <span class="font-mono font-bold text-ocean-navy tabular-nums">${fmtInr(liveDem.totalInr)}</span>
               </div>
-              <span class="font-mono font-bold text-ocean-navy tabular-nums">${fmtInr(liveDem.totalInr)}</span>
-            </div>
-            <div class="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3">
-              <div>
-                <p class="font-semibold text-emerald-950">Total Potential Savings</p>
-                <p class="text-xs text-emerald-800">Direct banking + customs + ${state.routeIntelForm.delay_days}d delay risk</p>
+              <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2">
+                <span class="font-semibold text-emerald-950">Total Potential Savings</span>
+                <span class="font-mono font-bold text-sm text-emerald-800 tabular-nums">${fmtMoneyWhole(eff.totalExposure + liveDem.totalUsd, "USD")}</span>
               </div>
-              <span class="font-mono font-bold text-base text-emerald-800 tabular-nums">${fmtMoneyWhole(eff.totalExposure + liveDem.totalUsd, "USD")}</span>
             </div>
           </div>
-          <div class="grid grid-cols-2 gap-2.5 pt-2">
-            <a href="/ports" data-nav="/ports" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold inline-flex items-center justify-center">
-              Adjust Delay Days
-            </a>
-            <a href="/savings" data-nav="/savings" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold inline-flex items-center justify-center">
-              Optimize Insurance
-            </a>
+
+          <!-- Quick AI Copilot + File Upload Launch Card -->
+          <div class="card-surface p-5 space-y-3 border-brand-border bg-brand-soft/40">
+            <h2 class="font-display font-bold text-sm text-ocean-navy">Need help with any stage or PDF?</h2>
+            <p class="text-xs text-slate-600 leading-relaxed">
+              Ask ClearPort AI by voice or text, or upload a draft invoice, weighment slip, or LC photo right inside chat for instant compliance feedback.
+            </p>
+            <button type="button" data-open-copilot class="btn-tactile w-full min-h-[44px] rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold">
+              Open AI Copilot &amp; Upload File
+            </button>
           </div>
         </aside>
       </div>
@@ -2246,6 +2888,19 @@ function renderWorkbenchDocPanel(eff) {
   }
 
   if (tab === "pdf") {
+    if (state.packetMeta?.scenario === "saved" && !Object.keys(state.uploadedPdfUrls).length) {
+      return `
+        <div class="p-6 rounded-xl bg-mist border border-hairline space-y-3 text-sm">
+          <h3 class="font-display font-bold text-base text-ocean-navy">Original PDFs are not retained on our server (Zero-Retention Compliance)</h3>
+          <p class="text-xs text-slate-600 leading-relaxed max-w-[65ch]">
+            For banking privacy under DPDP Act 2023 &amp; GDPR, ClearPort persists only your structured audit report and citations in your workspace — never raw uploaded PDF files. Re-upload the original PDFs in the left panel to view pages inline, or download your structured PDF Compliance Dossier.
+          </p>
+          <div class="flex flex-wrap gap-2 pt-1">
+            <button type="button" data-download-pdf class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Download Compliance PDF Dossier</button>
+            <button type="button" data-wb-tab="matrix" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">View Extracted Side-by-Side Matrix</button>
+          </div>
+        </div>`;
+    }
     const docs = getActiveDocumentList();
     const activeDoc = docs.find((doc) => doc.key === state.activePdfFile) || docs[0];
     return `
@@ -2272,10 +2927,10 @@ function renderWorkbenchDocPanel(eff) {
     const lc = b.letter_of_credit, inv = b.commercial_invoice, pl = b.packing_list, bl = b.bill_of_lading;
     const ids = new Set(eff.active.map((d) => d.id));
     const rows = [
-      ["Document Number", lc?.lc_number, inv?.invoice_number, pl?.packing_list_number, bl?.bl_number, false],
+      ["Document Number", lc?.lc_number, inv?.invoice_number ? `${inv.invoice_number}${inv.lc_number_ref ? `\nLC Ref: ${inv.lc_number_ref}` : ""}` : "—", pl?.packing_list_number, bl?.bl_number, ids.has("UCP-008")],
       ["Shipment / Expiry", lc ? `Ship ≤ ${lc.latest_shipment_date}\nExpiry: ${lc.expiry_date}` : "—", inv?.invoice_date, "—", bl ? `On Board: ${bl.shipped_on_board_date}` : "—", ids.has("UCP-001") || ids.has("UCP-002")],
       ["Amount & Terms", lc ? `${fmtMoney(lc.max_amount, lc.currency)} (±${lc.tolerance_pct}%)` : "—", inv ? fmtMoney(inv.total_amount, inv.currency) : "—", "—", bl?.freight_terms, ids.has("UCP-004A") || ids.has("UCP-004B") || ids.has("UCP-007D")],
-      ["Goods Description", lc?.goods_description, inv?.goods_description, pl?.goods_description, bl?.goods_description, ids.has("UCP-005")],
+      ["Goods Description", lc?.goods_description, inv?.goods_description, pl?.goods_description, bl?.goods_description, ids.has("UCP-005") || ids.has("IND-003")],
       ["Gross / Net Weight", lc ? "Must match PL & B/L" : "—", inv ? `Gross: ${inv.gross_weight_kg} kg\nNet: ${inv.net_weight_kg} kg` : "—", pl ? `Gross: ${pl.gross_weight_kg} kg\nNet: ${pl.net_weight_kg} kg` : "—", bl ? `Gross: ${bl.gross_weight_kg} kg` : "—", ids.has("UCP-006A") || ids.has("UCP-006C") || ids.has("UCP-006D")],
       ["Package Count", lc ? "Must match PL" : "—", inv?.quantity, pl ? `${pl.total_packages} pkgs` : "—", bl ? `${bl.total_packages} pkgs` : "—", ids.has("UCP-006B")],
       ["Ports & Incoterm", lc ? `${lc.incoterm}\n${lc.port_of_loading} to ${lc.port_of_discharge}` : "—", inv?.incoterm, "—", bl ? `${bl.port_of_loading} to ${bl.port_of_discharge}` : "—", ids.has("UCP-007A") || ids.has("UCP-007B") || ids.has("UCP-007C")],
@@ -3088,10 +3743,10 @@ function viewDevelopers() {
   const digestByName = Object.fromEntries(digests.map((dg) => [dg.filename, dg]));
   const endpoints = [
     ["health", "GET", "/health", "Service readiness, active model & fallback chain"],
-    ["rules", "GET", "/api/rules", "20-rule deterministic verification catalog"],
+    ["rules", "GET", "/api/rules", "22-rule deterministic verification catalog"],
     ["sample_trapped", "GET", "/api/sample-packet?scenario=trapped", "4-trap Pune shipment + SHA-256 digests"],
     ["sample_clean", "GET", "/api/sample-packet?scenario=clean", "0-discrepancy compliant shipment"],
-    ["verify_bundle", "POST", "/api/verify-bundle", "Run 20-rule verifier on raw JSON bundle"],
+    ["verify_bundle", "POST", "/api/verify-bundle", "Run 22-rule verifier on raw JSON bundle"],
     ["reaudit", "POST", "/api/reaudit", "Deterministic inline fix & re-verification"],
     ["report_pdf", "POST", "/api/audit/report-pdf", "Executive ReportLab PDF stream (%PDF-)"],
     ["trade_intel_route", "POST", "/api/trade-intel/route", "Google Search route alerts + demurrage"],
@@ -3104,7 +3759,7 @@ function viewDevelopers() {
       <div class="flex flex-wrap items-end justify-between gap-4 border-b border-hairline pb-5">
         <div class="space-y-1">
           <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">Developers &amp; Verification Architecture</h1>
-          <p class="text-sm text-slate-600">Inspect the 20-rule deterministic Python verifier, test cent-level Decimal boundaries, verify SHA-256 PDF integrity, and invoke REST endpoints live.</p>
+          <p class="text-sm text-slate-600">Inspect the 22-rule deterministic Python verifier, test cent-level Decimal boundaries, verify SHA-256 PDF integrity, and invoke REST endpoints live.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <span class="font-mono text-xs px-3 py-1.5 rounded-lg bg-white border border-hairline text-ocean-navy">
@@ -3116,7 +3771,7 @@ function viewDevelopers() {
 
       <!-- Developer Sub-Tabs -->
       <div class="bg-white border border-hairline rounded-xl px-4 tab-scroller" role="tablist" aria-label="Developer tools">
-        <button type="button" role="tab" aria-selected="${activeTab === "rules"}" data-dev-tab="rules" class="tab-item">20-Rule Engine &amp; Sandbox</button>
+        <button type="button" role="tab" aria-selected="${activeTab === "rules"}" data-dev-tab="rules" class="tab-item">22-Rule Engine &amp; Sandbox</button>
         <button type="button" role="tab" aria-selected="${activeTab === "documents"}" data-dev-tab="documents" class="tab-item">Document Vault &amp; SHA-256</button>
         <button type="button" role="tab" aria-selected="${activeTab === "api"}" data-dev-tab="api" class="tab-item">Live REST API Console</button>
       </div>
@@ -3262,7 +3917,7 @@ function viewWorkspace() {
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             <div class="p-4 rounded-xl bg-mist border border-hairline space-y-1">
               <p class="font-display font-bold text-sm text-ocean-navy">1. Built Around Who You Are</p>
-              <p class="text-slate-600">Select Exporter, Importer, Customs Broker (CHA), or Freight Forwarder to adapt checklists and AI advice.</p>
+              <p class="text-slate-600">Select Exporter, Importer, Customs Broker (CHA), Freight Forwarder, or Trade Finance Banker to adapt checklists and AI advice.</p>
             </div>
             <div class="p-4 rounded-xl bg-mist border border-hairline space-y-1">
               <p class="font-display font-bold text-sm text-ocean-navy">2. Upload &amp; Save Own PDFs</p>
@@ -3392,7 +4047,9 @@ function viewWorkspace() {
             <div class="space-y-1">
               <label for="ws-corridor" class="font-medium text-slate-700 block">Primary Trade Corridor</label>
               <select id="ws-corridor" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs">
-                ${CORRIDOR_OPTIONS.map((cor) => `<option value="${escapeHtml(cor)}" ${u.default_corridor === cor ? "selected" : ""}>${escapeHtml(cor)}</option>`).join("")}
+                ${(CORRIDOR_OPTIONS.includes(u.default_corridor) ? CORRIDOR_OPTIONS : [u.default_corridor, ...CORRIDOR_OPTIONS])
+                  .map((cor) => `<option value="${escapeHtml(cor)}" ${u.default_corridor === cor ? "selected" : ""}>${escapeHtml(cor)}</option>`)
+                  .join("")}
               </select>
             </div>
             <fieldset class="space-y-2">
@@ -3400,7 +4057,7 @@ function viewWorkspace() {
               <div class="flex flex-wrap gap-2">
                 ${FOCUS_OPTIONS.map(
                   (opt) => `
-                  <label class="inline-flex items-center gap-2 min-h-[40px] px-3 rounded-lg border border-hairline bg-mist text-xs text-ocean-navy cursor-pointer">
+                  <label class="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-mist text-xs text-ocean-navy cursor-pointer">
                     <input type="checkbox" name="ws-focus" value="${escapeHtml(opt)}" ${focusSet.has(opt) ? "checked" : ""} class="w-4 h-4 accent-blue-600" />
                     <span>${escapeHtml(opt)}</span>
                   </label>`
@@ -3411,6 +4068,27 @@ function viewWorkspace() {
               ${state.profileSaving ? "Saving Preferences…" : "Save Workspace Preferences"}
             </button>
           </form>
+
+          <!-- DPDP Act 2023 / GDPR Data Portability & Erasure Controls -->
+          <div class="pt-4 border-t border-hairline space-y-3 text-xs">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="font-display font-bold text-sm text-ocean-navy">Privacy &amp; Data Rights (DPDP / GDPR)</h3>
+              <button type="button" data-open-compliance class="min-h-[44px] sm:min-h-[34px] px-1 text-brand font-semibold hover:underline">View Policy</button>
+            </div>
+            <p class="text-slate-600 leading-relaxed">
+              Export all your saved profile &amp; audit records as JSON anytime, or permanently erase your account from ClearPort.
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" id="ws-export-data" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy font-semibold">
+                Export My Data (JSON)
+              </button>
+              ${
+                u.is_demo
+                  ? `<span class="inline-flex items-center min-h-[38px] px-3 rounded-lg bg-mist border border-hairline text-slate-500">Shared Demo Account (erasure disabled)</span>`
+                  : `<button type="button" id="ws-delete-account-open" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-800 font-semibold">Delete Account &amp; Data</button>`
+              }
+            </div>
+          </div>
         </section>
       </div>
     </div>`;
@@ -3550,29 +4228,98 @@ function bindDynamicHandlers(root) {
     btn.addEventListener("click", downloadAuditPdfReport);
   });
 
+  const scrollSmoothOpts = () => ({
+    behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    block: "start",
+  });
+
   root.querySelectorAll("[data-open-stage]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.trackerStage = Number(btn.dataset.openStage || 0);
-      setRoute("/tracker");
+      const idx = Number(btn.dataset.openStage || 0);
+      state.trackerStage = idx;
+      state.expandedStages = new Set([idx]);
+      setRoute("/tracker", {
+        scrollTop: false,
+        onAfterRender: () => {
+          document.getElementById(`stage-card-${idx}`)?.scrollIntoView(scrollSmoothOpts());
+        },
+      });
     });
   });
 
-  root.querySelectorAll("[data-tracker-stage]").forEach((btn) => {
+  root.querySelectorAll("[data-jump-stage-card]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.trackerStage = Number(btn.dataset.trackerStage || 0);
+      const idx = Number(btn.dataset.jumpStageCard || 0);
+      state.trackerStage = idx;
+      state.expandedStages.add(idx);
       render();
+      document.getElementById(`stage-card-${idx}`)?.scrollIntoView(scrollSmoothOpts());
     });
   });
 
-  const stageCta = root.querySelector("#tracker-stage-cta");
-  if (stageCta && state.report) {
-    stageCta.addEventListener("click", () => {
+  root.querySelectorAll("[data-stage-details]").forEach((det) => {
+    det.addEventListener("toggle", () => {
+      const idx = Number(det.dataset.stageDetails);
+      if (det.open) state.expandedStages.add(idx);
+      else state.expandedStages.delete(idx);
+      const jumpBtn = root.querySelector(`[data-jump-stage-card="${idx}"]`);
+      if (jumpBtn) {
+        jumpBtn.classList.toggle("border-brand", det.open);
+        jumpBtn.classList.toggle("bg-brand-soft/60", det.open);
+        jumpBtn.classList.toggle("border-hairline", !det.open);
+        jumpBtn.classList.toggle("bg-white", !det.open);
+      }
+      const toggleAllBtn = root.querySelector("#tracker-toggle-all");
+      if (toggleAllBtn) {
+        const allOpen = state.expandedStages.size >= 7;
+        toggleAllBtn.setAttribute("aria-expanded", String(allOpen));
+        toggleAllBtn.textContent = allOpen ? "Collapse All Stages" : "Expand All 7 Stages";
+      }
+    });
+  });
+
+  root.querySelector("#tracker-toggle-all")?.addEventListener("click", () => {
+    const allOpen = state.expandedStages.size >= 7;
+    state.expandedStages = allOpen ? new Set() : new Set([0, 1, 2, 3, 4, 5, 6]);
+    render();
+  });
+
+  root.querySelectorAll("[data-manual-step]").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      const stepId = chk.dataset.manualStep;
+      const c = deriveCorridor(state.report);
+      const def = chk.dataset.manualDefault === "1";
+      toggleManualStep(c.lcNumber, stepId, def);
+      render();
+      document.getElementById("view-root")?.querySelector(`[data-manual-step="${CSS.escape(stepId)}"]`)?.focus();
+    });
+  });
+
+  root.querySelectorAll("[data-stage-primary-cta]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!state.report) return;
+      const idx = Number(btn.dataset.stagePrimaryCta || 0);
       const eff = getEffectiveMetrics();
       const c = deriveCorridor(state.report);
       const stages = buildLifecycleStages(state.report, eff, c);
-      stages[Math.max(0, Math.min(stages.length - 1, state.trackerStage))]?.ctaAction();
+      stages[idx]?.ctaAction();
     });
-  }
+  });
+
+  root.querySelectorAll("[data-open-stage-pdf]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetKey = btn.dataset.openStagePdf || "01_Letter_of_Credit.pdf";
+      const docs = getActiveDocumentList();
+      const matched = docs.find((d) => d.key === targetKey);
+      state.activePdfFile = matched ? matched.key : docs[0]?.key || targetKey;
+      state.workbenchTab = "pdf";
+      setRoute("/workbench");
+    });
+  });
+
+  root.querySelectorAll("[data-open-compliance]").forEach((btn) => {
+    btn.addEventListener("click", openComplianceDialog);
+  });
 
   root.querySelectorAll("[data-jump-wb-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3604,19 +4351,28 @@ function bindDynamicHandlers(root) {
     btn.addEventListener("click", () => {
       const id = btn.dataset.fixInline;
       state.workbenchTab = "reaudit";
-      render();
       const focusMap = {
         "UCP-001": "#ra-bl-date",
         "UCP-004B": "#ra-inv-amt",
         "UCP-005": "#ra-inv-goods",
         "UCP-006A": "#ra-bl-wt",
         "UCP-006B": "#ra-bl-pkgs",
+        "UCP-006C": "#ra-inv-wt",
         "UCP-007D": "#ra-bl-freight",
         "UCP-007E": "#ra-clean",
         "IND-001": "#ra-inv-hs",
+        "IND-001A": "#ra-inv-hs",
         "IND-002": "#ra-rodtep",
       };
-      root.querySelector(focusMap[id] || "#ra-bl-date")?.focus();
+      const focusTarget = () => {
+        document.getElementById("view-root")?.querySelector(focusMap[id] || "#ra-bl-date")?.focus();
+      };
+      if (state.route !== "/workbench") {
+        setRoute("/workbench", { onAfterRender: focusTarget });
+      } else {
+        render();
+        focusTarget();
+      }
     });
   });
 
@@ -3719,7 +4475,12 @@ function bindDynamicHandlers(root) {
     state.errorMsg = null;
     render();
   };
-  if (fileInput) fileInput.addEventListener("change", (e) => addIncoming(e.target.files));
+  if (fileInput) {
+    fileInput.addEventListener("change", (e) => {
+      addIncoming(e.target.files);
+      e.target.value = "";
+    });
+  }
   if (dropzone) {
     ["dragenter", "dragover"].forEach((ev) => dropzone.addEventListener(ev, (e) => { e.preventDefault(); dropzone.classList.add("is-dragover"); }));
     ["dragleave", "drop"].forEach((ev) => dropzone.addEventListener(ev, (e) => { e.preventDefault(); dropzone.classList.remove("is-dragover"); }));
@@ -3858,6 +4619,10 @@ function bindDynamicHandlers(root) {
     e.preventDefault();
     saveProfilePreferences(root);
   });
+  root.querySelector("#ws-export-data")?.addEventListener("click", exportWorkspaceData);
+  root.querySelector("#ws-delete-account-open")?.addEventListener("click", () => {
+    document.getElementById("delete-account-dialog")?.showModal();
+  });
 
   const copyResp = root.querySelector("#api-copy-resp");
   if (copyResp) copyResp.addEventListener("click", () => copyBtnFeedback(copyResp, JSON.stringify(state.apiConsoleResult?.json || {}, null, 2)));
@@ -3871,8 +4636,13 @@ function bindDynamicHandlers(root) {
 
 function applyUserPreferencesToUi(user) {
   if (!user) return;
-  if (user.trade_role === "buyer") state.role = "buyer";
-  else state.role = "seller";
+  state.role = VALID_ROLES.has(user.trade_role) ? user.trade_role : "seller";
+}
+
+function openComplianceDialog() {
+  document.getElementById("mobile-nav-dialog")?.close();
+  const dlg = document.getElementById("compliance-dialog");
+  if (dlg && !dlg.open) dlg.showModal();
 }
 
 function setAuthError(msg) {
@@ -4137,7 +4907,20 @@ async function openSavedWorkspaceAudit(auditId) {
     const res = await fetch(`/api/workspace/audits/${encodeURIComponent(auditId)}`, { credentials: "same-origin" });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "Could not load saved audit."));
+    revokeUploadedPdfUrls();
     state.report = data.report;
+    const c = deriveCorridor(data.report);
+    state.packetMeta = {
+      scenario: "saved",
+      exporter: data.report.extracted_bundle?.letter_of_credit?.beneficiary || "Saved Shipment",
+      importer: data.report.extracted_bundle?.letter_of_credit?.applicant || "Consignee",
+      issuing_bank: data.report.extracted_bundle?.letter_of_credit?.issuing_bank || "Issuing Bank",
+      corridor: `${c.originRaw} -> ${c.destRaw}`,
+      files: data.report.extracted_bundle?.uploaded_files || [],
+      download_urls: {},
+      description: `Loaded saved audit: ${data.label}`,
+      document_digests: [],
+    };
     state.simulatedResolvedIds.clear();
     state.reauditDraft = initBundleEditDraft(data.report.extracted_bundle, false);
     state.sandboxDraft = initBundleEditDraft(data.report.extracted_bundle, false);
@@ -4148,6 +4931,49 @@ async function openSavedWorkspaceAudit(auditId) {
     setRoute("/workbench");
   } catch (err) {
     showToast(err.message, "error");
+  }
+}
+
+async function exportWorkspaceData() {
+  if (!state.auth.authenticated) return;
+  try {
+    const res = await fetch("/api/workspace/export", { credentials: "same-origin" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "Could not export workspace data."));
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "ClearPort-Workspace-Export.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast("Exported your profile and saved audits as JSON.", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function confirmDeleteUserAccount() {
+  const btn = document.getElementById("confirm-delete-account-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/auth/account", { method: "DELETE", credentials: "same-origin" });
+    if (!res.ok && res.status !== 204) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(formatApiError(res.status, data.detail, "Could not delete account."));
+    }
+    document.getElementById("delete-account-dialog")?.close();
+    state.auth.authenticated = false;
+    state.auth.user = null;
+    state.auth.savedCount = 0;
+    state.workspaceAudits = [];
+    showToast("Your account and all saved audits have been permanently deleted.", "info");
+    syncChrome();
+    setRoute("/");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -4177,30 +5003,30 @@ function buildShipmentContextForCopilot() {
   const c = deriveCorridor(report);
   const liveDem = computeClientDemurrage(state.routeIntelForm);
   return {
-    lc_number: c.lcNumber,
-    origin_port: c.originRaw,
-    destination_port: c.destRaw,
-    incoterm: c.incotermCode,
-    currency: c.currency,
+    lc_number: String(c.lcNumber || "").slice(0, 80),
+    origin_port: String(c.originRaw || "").slice(0, 140),
+    destination_port: String(c.destRaw || "").slice(0, 140),
+    incoterm: String(c.incotermCode || "").slice(0, 24),
+    currency: String(c.currency || "USD").slice(0, 12),
     shipment_value: Number(c.amount || 0),
-    hs_code: c.hsCode,
-    audit_status: eff.status,
-    discrepancy_count: eff.active.length,
+    hs_code: String(c.hsCode || "").slice(0, 32),
+    audit_status: String(eff.status || "").slice(0, 32),
+    discrepancy_count: Math.min(50, eff.active.length),
     total_exposure_usd: Number(eff.totalExposure || 0),
-    delay_days: Number(state.routeIntelForm.delay_days || 0),
+    delay_days: Math.min(365, Math.max(0, Number(state.routeIntelForm.delay_days || 0))),
     estimated_delay_cost_inr: Math.round(liveDem.totalInr),
     discrepancies: eff.active.slice(0, 8).map((d) => ({
-      id: d.id,
-      severity: d.severity,
-      title: d.title,
-      rule_ref: d.rule_ref,
-      recommended_fix: d.recommended_fix,
+      id: String(d.id || "").slice(0, 32),
+      severity: String(d.severity || "").slice(0, 24),
+      title: String(d.title || "").slice(0, 180),
+      rule_ref: String(d.rule_ref || "").slice(0, 120),
+      recommended_fix: String(d.recommended_fix || "").slice(0, 360),
     })),
   };
 }
 
 function getCopilotStarterPrompts() {
-  const role = state.auth.user?.trade_role || state.role;
+  const role = state.role || state.auth.user?.trade_role || "seller";
   const eff = getEffectiveMetrics();
   if (role === "buyer") {
     return [
@@ -4209,18 +5035,112 @@ function getCopilotStarterPrompts() {
       "Should I buy under FOB or CIF to save money and reduce risk?",
     ];
   }
+  if (role === "cha") {
+    return [
+      "Check my 8-digit HS code, RoDTEP & SCOMET compliance before ICEGATE filing",
+      "What happens if Packing List and B/L gross weights differ on EGM?",
+      "List every Indian Customs document needed before Let Export Order (LEO)",
+    ];
+  }
+  if (role === "forwarder") {
+    return [
+      "Explain SOLAS VGM, Form 13 cut-offs, and Clean On Board B/L traps here",
+      "How does Red Sea/Suez rerouting affect this corridor's demurrage clock?",
+      "Check whether Freight Prepaid matches our Incoterm on this shipment",
+    ];
+  }
+  if (role === "banker") {
+    return [
+      "Summarize all UCP 600 & ISBP 821 discrepancies for bank examination",
+      "Verify our 21-day Art. 14(c) presentation cutoff and expiry compliance",
+      "Draft an owner-grouped SWIFT MT707 amendment request",
+    ];
+  }
   if (eff && eff.active.length > 0) {
     return [
+      "Cargo just left my factory — what exact compliance steps come next?",
       "Explain in plain English why the bank will reject my documents right now",
       "How do I save maximum money on this container?",
-      "Draft a polite message to my buyer about the 2-day shipment delay",
     ];
   }
   return [
+    "Cargo just left my factory — walk me through E-Way Bill, GST LUT, and customs",
     "How can I cut shipping, duty, and insurance costs on my next container?",
     "Compare FOB vs CIF for my trade corridor",
-    "What documents do I need to claim full Indian RoDTEP duty remission?",
   ];
+}
+
+function renderCopilotAttachmentBar() {
+  const bar = document.getElementById("copilot-attachments-bar");
+  const chips = document.getElementById("copilot-attachment-chips");
+  const wbBtn = document.getElementById("copilot-send-to-wb");
+  if (!bar || !chips) return;
+  const files = state.copilot.attachments || [];
+  if (!files.length) {
+    bar.classList.add("hidden");
+    chips.innerHTML = "";
+    wbBtn?.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+  const hasPdf = files.some((f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"));
+  if (wbBtn) wbBtn.classList.toggle("hidden", !hasPdf);
+
+  chips.innerHTML = files
+    .map(
+      (f, idx) => `
+    <span class="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg bg-brand-soft border border-brand-border text-ocean-navy text-[11px] font-medium">
+      <span class="truncate max-w-[170px]">${escapeHtml(f.name)}</span>
+      <span class="font-mono text-[10px] text-slate-500 shrink-0">${Math.max(1, Math.round(f.size / 1024))} KB</span>
+      <button type="button" data-copilot-rm-file="${idx}" aria-label="Remove ${escapeHtml(f.name)}" class="min-w-[24px] min-h-[24px] -mr-1 rounded hover:bg-white text-slate-600 hover:text-red-700 font-bold inline-flex items-center justify-center">&times;</button>
+    </span>`
+    )
+    .join("");
+
+  chips.querySelectorAll("[data-copilot-rm-file]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.copilot.attachments.splice(Number(btn.dataset.copilotRmFile), 1);
+      renderCopilotAttachmentBar();
+    });
+  });
+}
+
+function addCopilotFiles(fileList) {
+  const maxBytes = (state.health.max_pdf_size_mb || 10) * 1024 * 1024;
+  const allowedExt = /\.(pdf|png|jpe?g|webp)$/i;
+  const allowedMime = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);
+  const incoming = Array.from(fileList || []);
+  const valid = incoming.filter((f) => allowedMime.has(f.type) || allowedExt.test(f.name || ""));
+  if (!valid.length) {
+    showToast("Upload PDF, PNG, JPEG, or WebP trade files in Copilot.", "warn");
+    return;
+  }
+  const oversized = valid.find((f) => f.size > maxBytes);
+  if (oversized) {
+    showToast(`File '${oversized.name}' exceeds the ${state.health.max_pdf_size_mb || 10} MB limit.`, "warn");
+    return;
+  }
+  const combined = [...state.copilot.attachments, ...valid];
+  if (combined.length > 3) showToast("Maximum 3 files per Copilot chat message; extra files were skipped.", "warn");
+  state.copilot.attachments = combined.slice(0, 3);
+  renderCopilotAttachmentBar();
+}
+
+function sendCopilotFilesToWorkbench() {
+  const pdfs = (state.copilot.attachments || []).filter(
+    (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
+  );
+  if (!pdfs.length) return;
+  document.getElementById("copilot-dialog")?.close();
+  if (!state.auth.authenticated) {
+    openAuthDialog("register", "Sign in free (or tap Instant Demo) to run a full 22-rule saved Workbench audit on your PDFs.");
+    return;
+  }
+  state.selectedFiles = pdfs.slice(0, state.health.max_files_per_audit || 6);
+  state.copilot.attachments = [];
+  renderCopilotAttachmentBar();
+  setRoute("/workbench");
+  runUploadedAudit();
 }
 
 function speakCopilotReply(text) {
@@ -4241,7 +5161,7 @@ function renderCopilotMessages() {
   if (!host) return;
   const eff = getEffectiveMetrics();
   const c = deriveCorridor(state.report);
-  const activeRole = state.auth.user?.trade_role || state.role;
+  const activeRole = state.role || state.auth.user?.trade_role || "seller";
   if (ctxLine) {
     ctxLine.textContent = `${c.originShort} -> ${c.destShort} · ${eff ? `${eff.active.length} issue(s)` : "Sample"} · ${ROLE_LABELS[activeRole] || "Exporter"}`;
   }
@@ -4253,8 +5173,8 @@ function renderCopilotMessages() {
     const greetingName = state.auth.user ? `, ${state.auth.user.full_name.split(/\s+/)[0]}` : "";
     parts.push(`
       <div class="rounded-xl bg-white border border-hairline p-4 space-y-3">
-        <p class="text-sm font-semibold text-ocean-navy">Hi${escapeHtml(greetingName)} — ask me anything about your shipment, LC rules, port delays, or cost savings.</p>
-        <p class="text-xs text-slate-600 leading-relaxed">Type a question or tap the microphone button below to talk. I already know your active ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)} dossier.</p>
+        <p class="text-sm font-semibold text-ocean-navy">Hi${escapeHtml(greetingName)} — ask me anything about your shipment, regulations, or cost savings.</p>
+        <p class="text-xs text-slate-600 leading-relaxed">Type, tap the mic to talk, or <strong>attach a PDF / photo</strong> (invoice, LC, packing list, weighment slip) with the paperclip icon below. Zero AI file retention (<code class="font-mono">store=False</code>).</p>
         <div class="flex flex-col gap-2 pt-1">
           ${starters
             .map(
@@ -4266,13 +5186,22 @@ function renderCopilotMessages() {
   } else {
     for (const m of state.copilot.messages) {
       if (m.role === "user") {
+        const filesBadgeHtml = (m.files || []).length
+          ? `<div class="flex flex-wrap gap-1 mb-1.5">${m.files
+              .map((fn) => `<span class="inline-flex items-center px-2 py-0.5 rounded bg-white/15 text-[11px] font-mono truncate max-w-[200px]">${escapeHtml(fn)}</span>`)
+              .join("")}</div>`
+          : "";
         parts.push(`
           <div class="flex justify-end">
             <div class="max-w-[85%] rounded-2xl rounded-br-sm bg-brand text-white px-4 py-2.5 text-sm leading-relaxed">
-              ${escapeHtml(m.content)}
+              ${filesBadgeHtml}
+              <div>${escapeHtml(m.content)}</div>
             </div>
           </div>`);
       } else {
+        const inspectedFilesHtml = (m.attachedFiles || []).length
+          ? `<p class="text-[11px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1">Inspected directly: ${escapeHtml(m.attachedFiles.join(", "))}</p>`
+          : "";
         const actionsHtml = (m.actions || []).length
           ? `<div class="flex flex-wrap gap-1.5 pt-2">
               ${m.actions
@@ -4308,6 +5237,7 @@ function renderCopilotMessages() {
 
         parts.push(`
           <div class="rounded-xl bg-white border border-hairline p-4 space-y-2 text-sm text-slate-800 leading-relaxed">
+            ${inspectedFilesHtml}
             <div class="whitespace-pre-wrap break-words">${escapeHtml(m.content)}</div>
             ${actionsHtml}
             ${sourcesHtml}
@@ -4320,7 +5250,7 @@ function renderCopilotMessages() {
   if (state.copilot.busy) {
     parts.push(`
       <div class="rounded-xl bg-white border border-brand-border p-4 space-y-2">
-        <p class="text-xs font-medium text-ocean-navy">${state.copilot.liveSearch ? "Searching live trade sources & drafting answer…" : "ClearPort AI is thinking…"}</p>
+        <p class="text-xs font-medium text-ocean-navy">${state.copilot.liveSearch ? "Searching live trade sources & drafting answer…" : "ClearPort AI is inspecting your request…"}</p>
         <progress class="pipeline-progress" aria-label="ClearPort AI responding"></progress>
       </div>`);
   }
@@ -4347,6 +5277,7 @@ function openCopilotDialog(prefillPrompt = null, { autoSend = false } = {}) {
   const dlg = document.getElementById("copilot-dialog");
   if (!dlg) return;
   document.getElementById("mobile-nav-dialog")?.close();
+  renderCopilotAttachmentBar();
   renderCopilotMessages();
   if (!dlg.open) dlg.showModal();
   const inp = document.getElementById("copilot-input");
@@ -4364,32 +5295,58 @@ function openCopilotDialog(prefillPrompt = null, { autoSend = false } = {}) {
 }
 
 async function sendCopilotMessage(rawText) {
-  const text = String(rawText || "").trim();
-  if (!text || state.copilot.busy) return;
-  const history = state.copilot.messages.slice(-6).map((m) => ({ role: m.role, content: m.content }));
-  state.copilot.messages.push({ role: "user", content: text });
+  const attachedFiles = [...(state.copilot.attachments || [])];
+  let text = String(rawText || "").trim();
+  if ((!text && !attachedFiles.length) || state.copilot.busy) return;
+  if (!text && attachedFiles.length) {
+    text = "Inspect the attached trade document(s) for UCP 600, ISBP 821, SOLAS VGM, and Indian Customs compliance risks and cost-saving fixes.";
+  }
+
+  const history = state.copilot.messages
+    .slice(-6)
+    .map((m) => ({ role: m.role, content: String(m.content || "").trim().slice(0, 3000) }))
+    .filter((m) => m.content.length > 0);
+  const fileNames = attachedFiles.map((f) => f.name);
+  state.copilot.messages.push({ role: "user", content: text, files: fileNames });
+  state.copilot.attachments = [];
+  renderCopilotAttachmentBar();
   state.copilot.busy = true;
   renderCopilotMessages();
 
   const sendBtn = document.getElementById("copilot-send-btn");
   if (sendBtn) sendBtn.disabled = true;
 
+  const metaPayload = {
+    message: text.slice(0, 2000),
+    history,
+    user_role: state.role || state.auth.user?.trade_role || "seller",
+    company_name: state.auth.user?.company_name ? String(state.auth.user.company_name).slice(0, 140) : null,
+    focus_areas: (state.auth.user?.focus_areas || []).slice(0, 8),
+    active_route: String(state.route || "/").slice(0, 60),
+    use_live_search: Boolean(state.copilot.liveSearch),
+    shipment_context: buildShipmentContextForCopilot(),
+  };
+
   try {
-    const res = await fetch("/api/copilot/chat", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: text,
-        history,
-        user_role: state.auth.user?.trade_role || state.role,
-        company_name: state.auth.user?.company_name || null,
-        focus_areas: state.auth.user?.focus_areas || [],
-        active_route: state.route,
-        use_live_search: Boolean(state.copilot.liveSearch),
-        shipment_context: buildShipmentContextForCopilot(),
-      }),
-    });
+    let res;
+    if (attachedFiles.length > 0) {
+      const fd = new FormData();
+      for (const f of attachedFiles) fd.append("files", f, f.name);
+      fd.append("message", text.slice(0, 2000));
+      fd.append("payload_json", JSON.stringify(metaPayload));
+      res = await fetch("/api/copilot/chat-upload", {
+        method: "POST",
+        credentials: "same-origin",
+        body: fd,
+      });
+    } else {
+      res = await fetch("/api/copilot/chat", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(metaPayload),
+      });
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "ClearPort AI could not answer right now."));
     state.copilot.messages.push({
@@ -4398,15 +5355,21 @@ async function sendCopilotMessage(rawText) {
       actions: data.suggested_actions || [],
       followUps: data.follow_up_questions || [],
       sources: data.sources || [],
+      attachedFiles: data.attached_files || [],
     });
     speakCopilotReply(data.reply);
   } catch (err) {
+    if (attachedFiles.length && state.copilot.attachments.length === 0) {
+      state.copilot.attachments = attachedFiles;
+      renderCopilotAttachmentBar();
+    }
     state.copilot.messages.push({
       role: "assistant",
       content: `Sorry, I ran into a temporary issue: ${err.message}`,
       actions: [],
       followUps: [text],
       sources: [],
+      attachedFiles: [],
     });
   } finally {
     state.copilot.busy = false;
@@ -4474,20 +5437,24 @@ function setupCopilotVoice() {
 
 const COMMANDS = [
   { group: "Navigate", label: "Overview", hint: "/", run: () => setRoute("/") },
-  { group: "Navigate", label: "Track Shipment (6-Stage Lifecycle)", hint: "/tracker", run: () => setRoute("/tracker") },
+  { group: "Navigate", label: "Track Shipment (7 Expandable Stages)", hint: "/tracker", run: () => setRoute("/tracker") },
   { group: "Navigate", label: "Document Audit & Inline Fixes", hint: "/workbench", run: () => setRoute("/workbench") },
   { group: "Navigate", label: "Ports, Routes & Demurrage", hint: "/ports", run: () => setRoute("/ports") },
   { group: "Navigate", label: "Cost Savings Explorer & Insurance", hint: "/savings", run: () => setRoute("/savings") },
-  { group: "Account", label: "My Workspace & Saved Audits", hint: "/workspace", run: () => setRoute("/workspace") },
+  { group: "Account", label: "My Workspace, Export & Data Rights", hint: "/workspace", run: () => setRoute("/workspace") },
   { group: "Account", label: "Sign In / Create Free Account", hint: "Auth", run: () => openAuthDialog("register") },
-  { group: "AI", label: "Talk to ClearPort AI Copilot", hint: "Copilot", run: () => openCopilotDialog() },
+  { group: "Compliance", label: "Regulations & Data Privacy Policy", hint: "UCP 600 / DPDP", run: () => openComplianceDialog() },
+  { group: "AI", label: "Ask ClearPort AI (Text, Voice & Upload)", hint: "Copilot", run: () => openCopilotDialog() },
   { group: "Role", label: "Switch to Exporter (Seller) View", hint: "Seller", run: () => setRole("seller") },
   { group: "Role", label: "Switch to Importer (Buyer) View", hint: "Buyer", run: () => setRole("buyer") },
+  { group: "Role", label: "Switch to Customs Broker (CHA) View", hint: "CHA", run: () => setRole("cha") },
+  { group: "Role", label: "Switch to Freight Forwarder View", hint: "Forwarder", run: () => setRole("forwarder") },
+  { group: "Role", label: "Switch to Trade Finance (Banker) View", hint: "Banker", run: () => setRole("banker") },
   { group: "Actions", label: "Download Bank-Ready PDF Report", hint: "PDF", run: () => downloadAuditPdfReport() },
   { group: "Actions", label: "Fix Discrepancies Inline", hint: "Re-Verify", run: () => { state.workbenchTab = "reaudit"; setRoute("/workbench"); } },
   { group: "Actions", label: "Load Sample Shipment (4 Issues)", hint: "Sample", run: () => loadSamplePacket("trapped", { navigateTo: "/workbench" }) },
   { group: "Actions", label: "Load Compliant Shipment (Clear)", hint: "Clear", run: () => loadSamplePacket("clean", { navigateTo: "/workbench" }) },
-  { group: "Developers", label: "20-Rule Deterministic Sandbox", hint: "/rules", run: () => setRoute("/rules") },
+  { group: "Developers", label: "22-Rule Deterministic Sandbox", hint: "/rules", run: () => setRoute("/rules") },
   { group: "Developers", label: "Document Vault & SHA-256", hint: "/documents", run: () => setRoute("/documents") },
   { group: "Developers", label: "Live REST API Console", hint: "/api-console", run: () => setRoute("/api-console") },
 ];
@@ -4577,6 +5544,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  document.getElementById("nav-role-select")?.addEventListener("change", (e) => setRole(e.target.value));
+  document.getElementById("mobile-role-select")?.addEventListener("change", (e) => {
+    document.getElementById("mobile-nav-dialog")?.close();
+    setRole(e.target.value);
+  });
+  document.querySelectorAll("[data-open-compliance]").forEach((btn) => btn.addEventListener("click", openComplianceDialog));
+  document.getElementById("confirm-delete-account-btn")?.addEventListener("click", confirmDeleteUserAccount);
+
   document.getElementById("auth-login-form")?.addEventListener("submit", submitLoginForm);
   document.getElementById("auth-register-form")?.addEventListener("submit", submitRegisterForm);
   document.getElementById("auth-demo-btn")?.addEventListener("click", runDemoLogin);
@@ -4585,12 +5560,37 @@ document.addEventListener("DOMContentLoaded", () => {
     e.preventDefault();
     if (state.copilot.busy) return;
     const inp = document.getElementById("copilot-input");
-    if (!inp) return;
-    const text = inp.value;
-    if (!text.trim()) return;
-    inp.value = "";
+    const text = inp ? inp.value : "";
+    if (!text.trim() && !state.copilot.attachments.length) return;
+    if (inp) inp.value = "";
     sendCopilotMessage(text);
   });
+  document.getElementById("copilot-attach-btn")?.addEventListener("click", () => {
+    document.getElementById("copilot-file-input")?.click();
+  });
+  document.getElementById("copilot-file-input")?.addEventListener("change", (e) => {
+    addCopilotFiles(e.target.files);
+    e.target.value = "";
+  });
+  document.getElementById("copilot-send-to-wb")?.addEventListener("click", sendCopilotFilesToWorkbench);
+  const copilotDlg = document.getElementById("copilot-dialog");
+  if (copilotDlg) {
+    ["dragenter", "dragover"].forEach((ev) =>
+      copilotDlg.addEventListener(ev, (e) => {
+        e.preventDefault();
+        copilotDlg.classList.add("is-dragover");
+      })
+    );
+    ["dragleave", "drop"].forEach((ev) =>
+      copilotDlg.addEventListener(ev, (e) => {
+        e.preventDefault();
+        copilotDlg.classList.remove("is-dragover");
+      })
+    );
+    copilotDlg.addEventListener("drop", (e) => {
+      if (e.dataTransfer?.files?.length) addCopilotFiles(e.dataTransfer.files);
+    });
+  }
   document.getElementById("copilot-live-search")?.addEventListener("change", (e) => {
     state.copilot.liveSearch = Boolean(e.target.checked);
   });
@@ -4604,6 +5604,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.getElementById("copilot-clear-btn")?.addEventListener("click", () => {
     state.copilot.messages = [];
+    state.copilot.attachments = [];
+    renderCopilotAttachmentBar();
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     renderCopilotMessages();
   });

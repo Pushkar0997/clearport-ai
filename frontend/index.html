@@ -96,15 +96,21 @@
         <a href="/savings" data-nav="/savings" class="top-nav-link">Cost Savings</a>
       </nav>
 
-      <!-- Right Controls: Seller / Buyer Role Switch + Auth / Workspace -->
+      <!-- Right Controls: 5-ICP Role Switcher + Quick Search + Auth / Workspace -->
       <div class="flex items-center gap-2 shrink-0">
-        <div role="group" aria-label="Trade role switcher" class="hidden xl:inline-flex items-center bg-mist p-1 rounded-lg border border-hairline">
-          <button type="button" data-set-role="seller" class="role-pill btn-tactile px-2.5 py-1 rounded-md text-xs font-medium min-h-[32px]">
-            Seller
-          </button>
-          <button type="button" data-set-role="buyer" class="role-pill btn-tactile px-2.5 py-1 rounded-md text-xs font-medium min-h-[32px]">
-            Buyer
-          </button>
+        <div class="hidden lg:inline-flex items-center">
+          <label for="nav-role-select" class="sr-only">Your trade role</label>
+          <select
+            id="nav-role-select"
+            aria-label="Select your trade role"
+            class="h-9 py-1.5 leading-tight pl-2.5 pr-7 rounded-lg bg-mist border border-hairline text-ocean-navy text-xs font-semibold hover:border-brand cursor-pointer"
+          >
+            <option value="seller">Exporter (Seller)</option>
+            <option value="buyer">Importer (Buyer)</option>
+            <option value="cha">Customs Broker (CHA)</option>
+            <option value="forwarder">Freight Forwarder</option>
+            <option value="banker">Trade Finance (Banker)</option>
+          </select>
         </div>
 
         <button
@@ -161,6 +167,7 @@
         <a href="/ports" data-nav="/ports" class="hover:text-white transition-colors">Ports &amp; Routes</a>
         <a href="/savings" data-nav="/savings" class="hover:text-white transition-colors">Cost Savings</a>
         <a href="/workspace" data-nav="/workspace" class="hover:text-white transition-colors">Workspace</a>
+        <button type="button" data-open-compliance class="hover:text-white transition-colors">Regulations &amp; Privacy</button>
         <a href="/developers" data-nav="/developers" class="text-sky-300 hover:text-white transition-colors">Developers</a>
       </nav>
     </div>
@@ -238,11 +245,14 @@
       </form>
     </div>
     <div class="p-4 border-b border-hairline">
-      <p class="text-xs font-medium text-slate-600 mb-2">Your role on this shipment</p>
-      <div role="group" aria-label="Mobile trade role switcher" class="grid grid-cols-2 bg-mist p-1 rounded-lg border border-hairline">
-        <button type="button" data-set-role="seller" class="role-pill btn-tactile min-h-[44px] rounded-md text-xs font-semibold">Exporter (Seller)</button>
-        <button type="button" data-set-role="buyer" class="role-pill btn-tactile min-h-[44px] rounded-md text-xs font-semibold">Importer (Buyer)</button>
-      </div>
+      <label for="mobile-role-select" class="text-xs font-medium text-slate-600 mb-2 block">Your trade role on this shipment</label>
+      <select id="mobile-role-select" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-ocean-navy text-sm font-semibold">
+        <option value="seller">Exporter (Seller)</option>
+        <option value="buyer">Importer (Buyer)</option>
+        <option value="cha">Customs Broker (CHA)</option>
+        <option value="forwarder">Freight Forwarder</option>
+        <option value="banker">Trade Finance (Banker)</option>
+      </select>
     </div>
     <div id="mobile-auth-slot" class="p-4 border-b border-hairline bg-mist/60"></div>
     <nav aria-label="Mobile navigation" class="p-3 space-y-1 flex-1 overflow-y-auto">
@@ -259,6 +269,7 @@
         <button type="button" data-download-pdf class="btn-tactile w-full min-h-[44px] rounded-lg bg-ocean-navy text-white text-xs font-semibold">
           Download PDF Report
         </button>
+        <button type="button" data-open-compliance class="mobile-nav-link w-full text-left text-slate-600">Regulations &amp; Privacy</button>
         <a href="/developers" data-nav="/developers" class="mobile-nav-link text-slate-600">Developers &amp; API</a>
       </div>
     </nav>
@@ -356,6 +367,7 @@
               <option value="buyer">Importer (Buyer)</option>
               <option value="cha">Customs Broker (CHA)</option>
               <option value="forwarder">Freight Forwarder</option>
+              <option value="banker">Trade Finance (Banker)</option>
             </select>
           </div>
           <div class="space-y-1">
@@ -396,6 +408,10 @@
           </div>
         </fieldset>
 
+        <p class="text-[11px] text-slate-500 leading-relaxed">
+          Privacy &amp; Compliance (DPDP Act 2023 / GDPR): Uploaded trade files run with zero AI retention (<code class="font-mono">store=False</code>), passwords use salted <code class="font-mono">scrypt</code>, and you can export or permanently delete your account anytime in Workspace.
+        </p>
+
         <button type="submit" id="auth-register-submit" class="btn-tactile w-full min-h-[46px] rounded-lg bg-brand hover:bg-brand-hover text-white text-sm font-semibold">
           Create Free Account
         </button>
@@ -433,8 +449,17 @@
     <!-- Scrollable Chat Messages -->
     <div id="copilot-messages" class="flex-1 overflow-y-auto p-4 space-y-3 bg-mist"></div>
 
-    <!-- Bottom Composer with Voice Talk + Live Web Search -->
+    <!-- Bottom Composer with Document/Image Upload + Voice Talk + Live Web Search -->
     <form id="copilot-form" class="p-3.5 border-t border-hairline bg-white space-y-2.5 shrink-0">
+      <!-- Pending File Attachments Chips -->
+      <div id="copilot-attachments-bar" class="hidden space-y-2">
+        <div id="copilot-attachment-chips" class="flex flex-wrap gap-1.5"></div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span>Zero AI retention (<code class="font-mono">store=False</code>) &middot; PDF, PNG, JPG, WebP</span>
+          <button type="button" id="copilot-send-to-wb" class="hidden min-h-[44px] sm:min-h-[32px] px-1 text-brand font-semibold hover:underline">Run Full 22-Rule Audit on PDFs</button>
+        </div>
+      </div>
+
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
         <label class="inline-flex items-center gap-2 text-slate-600 cursor-pointer min-h-[44px] sm:min-h-[34px]">
           <input id="copilot-live-search" type="checkbox" class="w-4 h-4 accent-blue-600" />
@@ -442,7 +467,25 @@
         </label>
         <span id="copilot-voice-status" class="text-[11px] font-medium text-brand hidden">Listening…</span>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-1.5 sm:gap-2">
+        <input
+          id="copilot-file-input"
+          type="file"
+          accept="application/pdf,.pdf,image/png,image/jpeg,image/webp"
+          multiple
+          class="hidden"
+        />
+        <button
+          type="button"
+          id="copilot-attach-btn"
+          aria-label="Attach PDF or trade document image"
+          title="Upload PDF or document photo (max 3 files, 10 MB each)"
+          class="btn-tactile min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-hairline bg-mist hover:border-brand text-ocean-navy shrink-0"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+          </svg>
+        </button>
         <button type="button" id="copilot-mic-btn" aria-label="Speak your question with microphone" title="Talk to ClearPort AI" class="btn-tactile min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-hairline bg-mist hover:border-brand text-ocean-navy shrink-0">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
             <rect x="9" y="3" width="6" height="11" rx="3" />
@@ -450,12 +493,67 @@
           </svg>
         </button>
         <label for="copilot-input" class="sr-only">Ask ClearPort AI</label>
-        <input id="copilot-input" type="text" autocomplete="off" enterkeyhint="send" placeholder="Ask how to fix LC issues, save costs, or pick FOB vs CIF…" class="flex-1 min-w-0 min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm" />
-        <button type="submit" id="copilot-send-btn" class="btn-tactile min-h-[44px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs sm:text-sm font-semibold shrink-0">
+        <input id="copilot-input" type="text" autocomplete="off" enterkeyhint="send" placeholder="Ask a question or upload a PDF / photo…" class="flex-1 min-w-0 min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm" />
+        <button type="submit" id="copilot-send-btn" class="btn-tactile min-h-[44px] px-3.5 sm:px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs sm:text-sm font-semibold shrink-0">
           Send
         </button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Native Regulations, Compliance & Data Privacy Dialog -->
+  <dialog id="compliance-dialog" class="auth-dialog" closedby="any" aria-labelledby="compliance-dialog-title">
+    <div class="p-5 border-b border-hairline flex items-start justify-between gap-3">
+      <div>
+        <h2 id="compliance-dialog-title" class="font-display font-bold text-lg text-ocean-navy">Regulatory Compliance &amp; Data Protection</h2>
+        <p class="text-xs text-slate-600 mt-0.5">Every stage in ClearPort maps directly to verified international trade &amp; privacy standards.</p>
+      </div>
+      <form method="dialog">
+        <button type="submit" aria-label="Close compliance notice" class="min-w-[44px] min-h-[44px] -mr-1 -mt-1 inline-flex items-center justify-center rounded-lg border border-hairline text-ocean-navy text-lg hover:bg-mist">&times;</button>
+      </form>
+    </div>
+    <div class="p-5 space-y-4 overflow-y-auto flex-1 text-xs text-slate-700 leading-relaxed">
+      <div class="space-y-2">
+        <h3 class="font-display font-bold text-sm text-ocean-navy">International Trade, Banking &amp; Customs Standards Enforced</h3>
+        <ul class="space-y-1.5">
+          <li class="p-2.5 rounded-lg bg-mist border border-hairline"><strong class="text-ocean-navy">ICC UCP 600 &amp; ISBP 821:</strong> Deterministic Python Decimal checks for Art. 6(d) expiry, Art. 14(b)/(c)/(d) presentation &amp; data consistency, Art. 18(a)-(c) currency/tolerance/Field 45A goods correspondence, Art. 20 &amp; 27 Clean On Board B/L, and Art. 28 110% marine cover.</li>
+          <li class="p-2.5 rounded-lg bg-mist border border-hairline"><strong class="text-ocean-navy">Indian Customs (CBIC ICEGATE, DGFT FTP 2023 &amp; GST):</strong> 8-digit ITC-HS parity, mandatory RoDTEP intent declaration, SCOMET dual-use export control screening, Customs Act Sec. 50 Shipping Bill &amp; LEO, CGST Rule 138 E-Way Bill, GST LUT (RFD-11), and RBI FEMA / EDPMS e-BRC closure.</li>
+          <li class="p-2.5 rounded-lg bg-mist border border-hairline"><strong class="text-ocean-navy">Maritime Safety &amp; Destination Clearance:</strong> IMO SOLAS Ch. VI Reg. 2 (Verified Gross Mass), ICC Incoterms 2020 risk transfer, EU ICS2 pre-arrival safety filing, and Union Customs Code (UCC) / EORI readiness.</li>
+        </ul>
+      </div>
+      <div class="space-y-2">
+        <h3 class="font-display font-bold text-sm text-ocean-navy">Security &amp; Data Privacy (DPDP Act 2023 &amp; GDPR-Aligned)</h3>
+        <ul class="space-y-1.5">
+          <li class="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200"><strong class="text-emerald-950">Zero AI Document Retention:</strong> All Gemini 4 Interactions API calls enforce <code class="font-mono">store=False</code>; raw PDF bytes and API keys are stripped from every server log.</li>
+          <li class="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200"><strong class="text-emerald-950">Hardened Accounts &amp; Erasure Rights:</strong> Passwords use salted <code class="font-mono">scrypt</code> hashing; sessions use SHA-256 hashed <code class="font-mono">HttpOnly</code>/<code class="font-mono">SameSite=Lax</code> cookies; users can export JSON or permanently delete their account and saved audits from Workspace at any time.</li>
+        </ul>
+      </div>
+      <p class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-950">
+        <strong>Pre-Flight Advisory Notice:</strong> ClearPort deterministic checks and AI guidance are pre-submission compliance controls designed to eliminate avoidable errors before filing. Final legal classification, customs declarations, and LC examination remain subject to your licensed CHA, issuing/negotiating bank, and statutory authorities.
+      </p>
+    </div>
+  </dialog>
+
+  <!-- Native Confirm Account Erasure Dialog (DPDP / GDPR Right to Erasure) -->
+  <dialog id="delete-account-dialog" class="auth-dialog" closedby="any" aria-labelledby="delete-acct-title">
+    <div class="p-5 border-b border-hairline flex items-start justify-between gap-3">
+      <div>
+        <h2 id="delete-acct-title" class="font-display font-bold text-lg text-red-800">Permanently delete account &amp; data?</h2>
+        <p class="text-xs text-slate-600 mt-0.5">This action cannot be undone.</p>
+      </div>
+      <form method="dialog">
+        <button type="submit" aria-label="Cancel account deletion" class="min-w-[44px] min-h-[44px] -mr-1 -mt-1 inline-flex items-center justify-center rounded-lg border border-hairline text-ocean-navy text-lg hover:bg-mist">&times;</button>
+      </form>
+    </div>
+    <div class="p-5 space-y-4 text-xs text-slate-700 leading-relaxed">
+      <p>Deleting your account permanently erases your ClearPort profile, all active login sessions, and every saved shipment audit from our SQLite database immediately.</p>
+      <div class="flex flex-wrap justify-end gap-2 pt-2">
+        <form method="dialog">
+          <button type="submit" class="btn-tactile min-h-[44px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy font-semibold">Cancel</button>
+        </form>
+        <button type="button" id="confirm-delete-account-btn" class="btn-tactile min-h-[44px] px-4 rounded-lg bg-red-700 hover:bg-red-800 text-white font-semibold">Yes, Delete My Account</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Native Command Palette Dialog (Ctrl+K / Cmd+K) -->

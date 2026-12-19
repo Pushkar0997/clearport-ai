@@ -19,14 +19,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import ValidationError
 
 from backend.auth import (
     SESSION_COOKIE_NAME,
@@ -37,7 +39,9 @@ from backend.auth import (
     NotFoundError,
     authenticate_user,
     count_user_audits,
+    delete_user_account,
     delete_user_audit,
+    export_user_workspace,
     get_user_audit,
     get_user_by_session_token,
     init_auth_db,
@@ -65,7 +69,13 @@ from backend.config import (
     is_mock_fallback_enabled,
     log_function_call,
 )
-from backend.copilot import CopilotError, run_copilot_chat
+from backend.copilot import (
+    MAX_COPILOT_FILES,
+    MAX_COPILOT_TOTAL_BYTES,
+    CopilotError,
+    CopilotUploadValidationError,
+    run_copilot_chat,
+)
 from backend.extractor import (
     MAX_UPLOAD_FILES,
     ExtractionError,
@@ -99,6 +109,7 @@ from backend.schemas import (
     TradeAdvisoryRequest,
     TradeAdvisoryResponse,
     UserProfile,
+    WorkspaceExportResponse,
 )
 from backend.trade_intel import (
     TradeIntelError,
@@ -147,6 +158,20 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_compliance_headers(request: Request, call_next):
+    """Attach defensive browser security & privacy headers on every HTTP response."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)")
+    if _is_https_request(request):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
 
 init_auth_db()
 
@@ -230,6 +255,45 @@ async def _read_bounded_uploads(files: list[UploadFile]) -> list[tuple[str, byte
         total_bytes += len(buf)
         payloads.append((safe_name, bytes(buf)))
 
+    return payloads
+
+
+async def _read_bounded_copilot_uploads(files: list[UploadFile]) -> list[tuple[str, bytes]]:
+    """Stream Copilot chat attachments in bounded chunks (max 3 files, 10 MB each, 20 MB total)."""
+    if not files:
+        raise HTTPException(status_code=400, detail="Attach at least 1 PDF or document image.")
+    if len(files) > MAX_COPILOT_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many files attached ({len(files)}). Maximum {MAX_COPILOT_FILES} files per chat message.",
+        )
+
+    payloads: list[tuple[str, bytes]] = []
+    total_bytes = 0
+    for upload in files:
+        safe_name = sanitize_filename(upload.filename)
+        buf = bytearray()
+        try:
+            while True:
+                chunk = await upload.read(READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > MAX_FILE_BYTES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Attached file '{safe_name}' exceeds the {MAX_PDF_SIZE_MB} MB per-file limit.",
+                    )
+                if total_bytes + len(buf) > MAX_COPILOT_TOTAL_BYTES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Combined Copilot attachments exceed the 20 MB per-message limit.",
+                    )
+        finally:
+            await upload.close()
+
+        total_bytes += len(buf)
+        payloads.append((safe_name, bytes(buf)))
     return payloads
 
 
@@ -618,8 +682,9 @@ async def audit_uploaded_pdfs(
 
 
 @app.get("/api/auth/me", response_model=AuthSessionResponse)
-async def auth_me(request: Request) -> AuthSessionResponse:
+async def auth_me(request: Request, response: Response) -> AuthSessionResponse:
     """Return the active signed-in user session, or authenticated=False for guest preview."""
+    response.headers["Cache-Control"] = "no-store"
     user = await asyncio.to_thread(
         get_user_by_session_token, request.cookies.get(SESSION_COOKIE_NAME)
     )
@@ -745,8 +810,45 @@ async def workspace_delete_audit(audit_id: str, request: Request) -> Response:
     return Response(status_code=204)
 
 
+@app.get("/api/workspace/export", response_model=WorkspaceExportResponse)
+async def workspace_export_data(request: Request, response: Response) -> WorkspaceExportResponse:
+    """Export the authenticated user's profile and saved audits (DPDP Act 2023 / GDPR portability)."""
+    response.headers["Cache-Control"] = "no-store"
+    user = await asyncio.to_thread(_require_authenticated_user, request)
+    log_function_call(logger, "workspace_export_data", user_id=user.id[:8])
+    try:
+        profile, audits = await asyncio.to_thread(export_user_workspace, user.id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return WorkspaceExportResponse(
+        exported_at_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        privacy_notice=(
+            "Contains only your ClearPort account profile and explicitly saved shipment audits. "
+            "No password hashes, session tokens, or retained Gemini model copies are stored."
+        ),
+        profile=profile,
+        saved_audits=audits,
+    )
+
+
+@app.delete("/api/auth/account", status_code=204)
+async def auth_delete_account(request: Request) -> Response:
+    """Permanently delete the authenticated non-demo user account and all saved audits (right to erasure)."""
+    user = await asyncio.to_thread(_require_authenticated_user, request)
+    log_function_call(logger, "auth_delete_account", user_id=user.id[:8])
+    try:
+        await asyncio.to_thread(delete_user_account, user.id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except AuthError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    resp = Response(status_code=204)
+    _clear_session_cookie(resp, request)
+    return resp
+
+
 # ---------------------------------------------------------------------------
-# Conversational AI Trade Copilot Endpoint (POST /api/copilot/chat)
+# Conversational AI Trade Copilot Endpoints (JSON + Multimodal File Upload)
 # ---------------------------------------------------------------------------
 
 
@@ -755,6 +857,45 @@ async def copilot_chat(payload: CopilotChatRequest) -> CopilotChatResponse:
     """Conversational Gemini 4 Trade Copilot grounded in active shipment context + optional search."""
     try:
         return await asyncio.to_thread(run_copilot_chat, payload)
+    except GeminiTransientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except CopilotError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/copilot/chat-upload", response_model=CopilotChatResponse)
+async def copilot_chat_with_upload(
+    files: list[UploadFile] = File(...),
+    message: str = Form(default=""),
+    payload_json: str = Form(default="{}"),
+) -> CopilotChatResponse:
+    """Multimodal Gemini 4 Trade Copilot turn accepting 1-3 attached PDF/PNG/JPEG/WebP trade files."""
+    attachments = await _read_bounded_copilot_uploads(files)
+    if len(payload_json) > 65536:
+        raise HTTPException(status_code=400, detail="Copilot metadata payload exceeds 64 KB limit.")
+    try:
+        raw_meta = json.loads(payload_json) if payload_json.strip() else {}
+        if not isinstance(raw_meta, dict):
+            raise ValueError("payload_json must be a JSON object.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid Copilot metadata JSON: {exc}") from exc
+
+    effective_message = (message or str(raw_meta.get("message") or "")).strip()
+    if not effective_message:
+        effective_message = (
+            "Inspect the attached trade document(s) for UCP 600, ISBP 821, SOLAS VGM, and "
+            "Indian Customs (ICEGATE / RoDTEP / SCOMET) compliance risks and cost-saving fixes."
+        )
+    raw_meta["message"] = effective_message
+    try:
+        payload = CopilotChatRequest.model_validate(raw_meta)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors(include_context=False)) from exc
+
+    try:
+        return await asyncio.to_thread(run_copilot_chat, payload, attachments)
+    except CopilotUploadValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except GeminiTransientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except CopilotError as exc:

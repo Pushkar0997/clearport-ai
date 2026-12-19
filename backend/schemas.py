@@ -201,6 +201,8 @@ class RuleDefinition(BaseModel):
     formula: str
     description: str
     action_owner: ActionOwner
+    lifecycle_stage: int = Field(default=2, ge=1, le=7)
+    regulation_body: str = "ICC UCP 600"
 
 
 class RuleEvaluation(BaseModel):
@@ -214,6 +216,8 @@ class RuleEvaluation(BaseModel):
     formula: str
     status: Literal["PASS", "FAIL", "SKIPPED"]
     detail: str
+    lifecycle_stage: int = Field(default=2, ge=1, le=7)
+    regulation_body: str = "ICC UCP 600"
 
 
 class DocumentDigest(BaseModel):
@@ -461,7 +465,7 @@ class TradeAdvisoryResponse(BaseModel):
 # Zero-Cost Auth, Personalized Trade Profile & Saved Workspace Schemas
 # ---------------------------------------------------------------------------
 
-TradeUserRole = Literal["seller", "buyer", "cha", "forwarder"]
+TradeUserRole = Literal["seller", "buyer", "cha", "forwarder", "banker"]
 PreferredCurrency = Literal["USD", "EUR", "INR"]
 
 
@@ -578,6 +582,15 @@ class SavedAuditDetail(SavedAuditSummary):
     report: AuditReport
 
 
+class WorkspaceExportResponse(BaseModel):
+    """DPDP Act 2023 / GDPR-aligned portable export of a signed-in user's profile and audits."""
+
+    exported_at_utc: str
+    privacy_notice: str
+    profile: UserProfile
+    saved_audits: list[SavedAuditDetail] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # AI Trade Copilot Schemas (POST /api/copilot/chat)
 # ---------------------------------------------------------------------------
@@ -589,7 +602,7 @@ class CopilotHistoryMessage(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
     role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=1500)
+    content: str = Field(min_length=1, max_length=3000)
 
 
 class CopilotDiscrepancyBrief(BaseModel):
@@ -652,6 +665,7 @@ class CopilotChatResponse(BaseModel):
     suggested_actions: list[CopilotSuggestedAction] = Field(default_factory=list)
     follow_up_questions: list[str] = Field(default_factory=list)
     sources: list[GroundingSource] = Field(default_factory=list)
+    attached_files: list[str] = Field(default_factory=list)
     model_used: str
     grounded_live: bool = False
     processing_ms: int = Field(ge=0)
