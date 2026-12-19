@@ -1265,6 +1265,131 @@ def test_vendored_threejs_and_3d_module_static_serving() -> None:
     assert client.get("/vendor/..%2F..%2F.env").status_code == 404
 
 
+def test_multi_shipment_fleet_crud_idor_and_cascade_erasure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify multi-shipment fleet guest preview, SQLite persistence, CRUD, IDOR isolation, and DPDP cascade erasure."""
+    import backend.auth as auth_mod
+    import backend.fleet as fleet_mod
+
+    db_file = tmp_path / "clearport_fleet_test.db"
+    monkeypatch.setenv("CLEARPORT_DB_PATH", str(db_file))
+    auth_mod._INITIALIZED_PATHS.clear()
+    fleet_mod._FLEET_INITIALIZED_PATHS.clear()
+    fleet_mod.init_fleet_db()
+
+    # Guest receives canonical 5-shipment starter fleet (read-only)
+    guest = TestClient(app)
+    g_resp = guest.get("/api/fleet/shipments?role=buyer")
+    assert g_resp.status_code == 200
+    g_body = g_resp.json()
+    assert g_body["total_shipments"] == 5
+    assert g_body["is_persisted"] is False
+    assert all(s["direction"] == "inbound" for s in g_body["shipments"])
+    # Unauthenticated mutation must fail with 401
+    assert guest.post("/api/fleet/shipments", json={"cargo_title": "Test", "counterparty": "Buyer"}).status_code == 401
+
+    # Register Seller A -> auto-seeds 5 persisted shipments + allows create/update/delete
+    client_a = TestClient(app)
+    reg_a = client_a.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Rohan Joshi",
+            "email": "rohan@punegears.in",
+            "password": "FleetPassword2026!",
+            "company_name": "Pune Gears Pvt. Ltd.",
+            "trade_role": "seller",
+        },
+    )
+    assert reg_a.status_code == 201
+
+    list_a = client_a.get("/api/fleet/shipments")
+    assert list_a.status_code == 200
+    assert list_a.json()["total_shipments"] == 5
+    assert list_a.json()["is_persisted"] is True
+    # Confirm accurate open-water corridor IDs and atomic non-duplicating seed guard
+    corridors_a = {s["corridor_id"] for s in list_a.json()["shipments"]}
+    assert "INMUN-DEHAM" in corridors_a
+    assert "INMAA-SGSIN" in corridors_a
+    assert client_a.get("/api/fleet/shipments").json()["total_shipments"] == 5
+
+    created = client_a.post(
+        "/api/fleet/shipments",
+        json={
+            "direction": "outbound",
+            "cargo_title": "Stainless Steel Flanges Grade 316L",
+            "counterparty": "Siemens Energy GmbH",
+            "factory_location": "Bhosari MIDC, Pune",
+            "origin_code": "INNSA",
+            "dest_code": "DEHAM",
+            "container_number": "MSKU 994120 8",
+            "incoterm": "CIF",
+            "hs_code": "7307.21.00",
+            "value_usd": 175000,
+            "packages": 22,
+            "pl_gross_kg": 5100,
+            "current_stage_idx": 1,
+        },
+    )
+    assert created.status_code == 201
+    shp_id = created.json()["id"]
+    assert created.json()["origin_code"] == "INNSA"
+    assert created.json()["dest_code"] == "DEHAM"
+
+    # Advance stage via PATCH
+    patched = client_a.patch(
+        f"/api/fleet/shipments/{shp_id}",
+        json={"current_stage_idx": 4, "status": "IN_TRANSIT", "readiness_pct": 92},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["current_stage_idx"] == 4
+    assert patched.json()["readiness_pct"] == 92
+
+    # DPDP Act 2023 / GDPR portability: workspace export must include persisted fleet_shipments
+    export_a = client_a.get("/api/workspace/export")
+    assert export_a.status_code == 200
+    export_body = export_a.json()
+    assert "fleet_shipments" in export_body
+    assert len(export_body["fleet_shipments"]) == 6
+    assert any(s["id"] == shp_id for s in export_body["fleet_shipments"])
+
+    # IDOR Guard: User B cannot patch or delete User A's fleet shipment
+    client_b = TestClient(app)
+    assert (
+        client_b.post(
+            "/api/auth/register",
+            json={
+                "full_name": "Elena Vogel",
+                "email": "elena@euimports.de",
+                "password": "BuyerPassword2026!",
+                "company_name": "EU Imports GmbH",
+                "trade_role": "buyer",
+            },
+        ).status_code
+        == 201
+    )
+    assert client_b.patch(f"/api/fleet/shipments/{shp_id}", json={"current_stage_idx": 6}).status_code == 404
+    assert client_b.delete(f"/api/fleet/shipments/{shp_id}").status_code == 404
+
+    # Delete shipment cleanly + verify DPDP account erasure cascades all fleet & seed marker rows in SQLite
+    user_a_id = reg_a.json()["user"]["id"]
+    assert client_a.delete(f"/api/fleet/shipments/{shp_id}").status_code == 204
+    assert client_a.delete("/api/auth/account").status_code == 204
+
+    import sqlite3
+
+    with sqlite3.connect(str(db_file)) as conn:
+        rem_shipments = conn.execute(
+            "SELECT COUNT(*) FROM fleet_shipments WHERE user_id = ?", (user_a_id,)
+        ).fetchone()[0]
+        rem_markers = conn.execute(
+            "SELECT COUNT(*) FROM fleet_seed_markers WHERE user_id = ?", (user_a_id,)
+        ).fetchone()[0]
+    assert rem_shipments == 0
+    assert rem_markers == 0
+
+
+
 
 
 

@@ -87,6 +87,13 @@ from backend.extractor import (
     get_sample_trapped_bundle,
     sanitize_filename,
 )
+from backend.fleet import (
+    create_fleet_shipment,
+    delete_fleet_shipment,
+    init_fleet_db,
+    list_fleet_shipments,
+    update_fleet_shipment,
+)
 from backend.report_pdf import generate_audit_report_pdf, safe_pdf_download_name
 from backend.schemas import (
     AuditReport,
@@ -95,6 +102,10 @@ from backend.schemas import (
     CopilotChatResponse,
     DocumentBundle,
     DocumentDigest,
+    FleetShipment,
+    FleetShipmentCreateRequest,
+    FleetShipmentUpdateRequest,
+    FleetSummaryResponse,
     LoginRequest,
     ProfileUpdateRequest,
     ReauditRequest,
@@ -182,6 +193,7 @@ async def add_security_compliance_headers(request: Request, call_next):
 
 
 init_auth_db()
+init_fleet_db()
 
 
 def _is_https_request(request: Request) -> bool:
@@ -862,14 +874,16 @@ async def workspace_export_data(request: Request, response: Response) -> Workspa
         profile, audits = await asyncio.to_thread(export_user_workspace, user.id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    fleet_summary = await asyncio.to_thread(list_fleet_shipments, user.id, user.trade_role)
     return WorkspaceExportResponse(
         exported_at_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         privacy_notice=(
-            "Contains only your ClearPort account profile and explicitly saved shipment audits. "
+            "Contains only your ClearPort account profile, explicitly saved shipment audits, and tracked fleet records. "
             "No password hashes, session tokens, or retained Gemini model copies are stored."
         ),
         profile=profile,
         saved_audits=audits,
+        fleet_shipments=fleet_summary.shipments,
     )
 
 
@@ -887,6 +901,76 @@ async def auth_delete_account(request: Request) -> Response:
     resp = Response(status_code=204)
     _clear_session_cookie(resp, request)
     return resp
+
+
+# ---------------------------------------------------------------------------
+# Multi-Shipment Fleet Management Endpoints (Sellers & Buyers Monthly Ops)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/fleet/shipments", response_model=FleetSummaryResponse)
+async def fleet_list_shipments(
+    request: Request,
+    response: Response,
+    status: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None, max_length=120),
+    role: str = Query(default="seller", max_length=24),
+) -> FleetSummaryResponse:
+    """List the user's persisted monthly shipment fleet (or read-only starter fleet for guests)."""
+    response.headers["Cache-Control"] = "no-store"
+    user = await asyncio.to_thread(
+        get_user_by_session_token, request.cookies.get(SESSION_COOKIE_NAME)
+    )
+    effective_role = user.trade_role if user is not None else role
+    return await asyncio.to_thread(
+        list_fleet_shipments,
+        user.id if user is not None else None,
+        effective_role,
+        status,
+        search,
+    )
+
+
+@app.post("/api/fleet/shipments", response_model=FleetShipment, status_code=201)
+async def fleet_create_shipment(
+    payload: FleetShipmentCreateRequest,
+    request: Request,
+) -> FleetShipment:
+    """Add a new outbound export or inbound purchase order shipment to the signed-in user's fleet."""
+    user = await asyncio.to_thread(_require_authenticated_user, request)
+    log_function_call(
+        logger,
+        "fleet_create_shipment",
+        origin=payload.origin_code,
+        dest=payload.dest_code,
+        direction=payload.direction,
+    )
+    return await asyncio.to_thread(create_fleet_shipment, user.id, payload)
+
+
+@app.patch("/api/fleet/shipments/{shipment_id}", response_model=FleetShipment)
+async def fleet_update_shipment(
+    shipment_id: str,
+    payload: FleetShipmentUpdateRequest,
+    request: Request,
+) -> FleetShipment:
+    """Advance stage or update compliance metrics on a user-owned fleet shipment."""
+    user = await asyncio.to_thread(_require_authenticated_user, request)
+    try:
+        return await asyncio.to_thread(update_fleet_shipment, user.id, shipment_id, payload)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/fleet/shipments/{shipment_id}", status_code=204)
+async def fleet_delete_shipment(shipment_id: str, request: Request) -> Response:
+    """Remove a shipment from the authenticated user's fleet."""
+    user = await asyncio.to_thread(_require_authenticated_user, request)
+    try:
+        await asyncio.to_thread(delete_fleet_shipment, user.id, shipment_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(status_code=204)
 
 
 # ---------------------------------------------------------------------------

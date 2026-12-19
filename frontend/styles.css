@@ -369,64 +369,6 @@ dialog.copilot-dialog.is-dragover {
   outline-offset: -6px;
 }
 
-/* Native <details> Expandable 7-Stage Lifecycle Accordion (Modern Web Guidance) */
-.stage-accordion-card {
-  background-color: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
-  transition: border-color 150ms var(--ease-out);
-}
-.stage-accordion-card[open] {
-  border-color: #93C5FD;
-}
-.stage-accordion-summary {
-  list-style: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 1rem 1.25rem;
-  cursor: pointer;
-  min-height: 64px;
-  transition: background-color 140ms ease;
-}
-.stage-accordion-summary::-webkit-details-marker {
-  display: none;
-}
-@media (hover: hover) {
-  .stage-accordion-summary:hover {
-    background-color: var(--canvas);
-  }
-}
-.stage-chevron {
-  width: 1.125rem;
-  height: 1.125rem;
-  flex-shrink: 0;
-  color: #475569;
-  transform: rotate(-90deg);
-  transition: transform 200ms var(--ease-out), color 140ms ease;
-}
-.stage-accordion-card[open] > .stage-accordion-summary .stage-chevron {
-  transform: rotate(0deg);
-  color: var(--brand-blue);
-}
-.stage-accordion-card::details-content {
-  interpolate-size: allow-keywords;
-  overflow: clip;
-  contain: layout;
-}
-.stage-accordion-card:not([open])::details-content {
-  block-size: 0;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .stage-accordion-card::details-content {
-    transition: block-size 240ms var(--ease-out), content-visibility 240ms var(--ease-out);
-    transition-behavior: allow-discrete;
-  }
-}
-
 .dark-inputs {
   color-scheme: dark;
 }
@@ -482,14 +424,35 @@ progress.pipeline-progress:indeterminate {
   transition: transform 280ms var(--ease-out);
 }
 
-/* Interactive Three.js 3D Maritime Globe & ISO Container Twin Viewports */
+/* Interactive Three.js 3D Maritime Globe & Holographic CAD Container Viewports */
 .three-stage-viewport {
   position: relative;
   overflow: hidden;
   border-radius: 0.75rem;
-  background: radial-gradient(circle at 50% 42%, #0d2b4e 0%, #061529 74%, #040d1a 100%);
-  border: 1px solid rgba(56, 189, 248, 0.18);
+  background: radial-gradient(circle at 50% 42%, #081e3b 0%, #030e20 68%, #020814 100%);
+  border: 1px solid rgba(56, 189, 248, 0.22);
   user-select: none;
+}
+.command-theater-shell {
+  background: linear-gradient(180deg, #041124 0%, #020a16 100%);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 1rem;
+  box-shadow: 0 22px 50px rgba(2, 11, 24, 0.34), 0 4px 14px rgba(2, 11, 24, 0.2);
+}
+.command-theater-shell:fullscreen {
+  display: flex;
+  flex-direction: column;
+  border-radius: 0;
+  border: 0;
+  padding: 1rem;
+  height: 100vh;
+  width: 100vw;
+  overflow-y: auto;
+}
+.command-theater-shell:fullscreen .three-stage-viewport {
+  flex: 1;
+  min-height: 55vh;
+  height: auto !important;
 }
 .three-label-layer {
   position: absolute;
@@ -506,7 +469,7 @@ progress.pipeline-progress:indeterminate {
   padding: 0.2rem 0.5rem;
   border-radius: 999px;
   border: 1px solid rgba(148, 163, 184, 0.45);
-  background: rgba(6, 21, 41, 0.9);
+  background: rgba(3, 14, 32, 0.92);
   color: #e2e8f0;
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 10px;
@@ -528,7 +491,7 @@ progress.pipeline-progress:indeterminate {
   background: #0066e5;
   border-color: #7dd3fc;
   color: #ffffff;
-  box-shadow: 0 2px 10px rgba(0, 102, 229, 0.45);
+  box-shadow: 0 2px 12px rgba(56, 189, 248, 0.42);
 }
 .three-port-pill.is-warn {
   z-index: 3;
@@ -550,6 +513,40 @@ progress.pipeline-progress:indeterminate {
   opacity: 0 !important;
   pointer-events: none !important;
 }
+.three-cad-callout {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  padding: 0.22rem 0.55rem;
+  border-radius: 0.375rem;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  background: rgba(2, 11, 24, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+.three-cad-callout.is-ok {
+  border-color: rgba(16, 185, 129, 0.65);
+  color: #a7f3d0;
+}
+.three-cad-callout.is-warn {
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fde68a;
+}
+.three-cad-callout.is-danger {
+  border-color: rgba(239, 68, 68, 0.75);
+  background: rgba(69, 10, 10, 0.9);
+  color: #fecaca;
+}
+.three-cad-callout.is-hidden {
+  opacity: 0 !important;
+}
 .three-mode-tab {
   color: #cbd5e1;
   background: transparent;
@@ -558,6 +555,24 @@ progress.pipeline-progress:indeterminate {
 .three-mode-tab[aria-pressed="true"] {
   background: #0066e5;
   color: #ffffff;
+}
+.theater-stage-btn {
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.55);
+  color: #cbd5e1;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.theater-stage-btn[aria-pressed="true"] {
+  border-color: #38bdf8;
+  background: rgba(0, 102, 229, 0.32);
+  color: #ffffff;
+}
+@media (hover: hover) {
+  .theater-stage-btn:hover:not([aria-pressed="true"]) {
+    border-color: rgba(125, 211, 252, 0.5);
+    background: rgba(15, 23, 42, 0.85);
+    color: #ffffff;
+  }
 }
 
 /* Dropzone */

@@ -55,11 +55,12 @@ function teardownThreeScenesIfLoaded() {
 
 const HISTORY_STORAGE_KEY = "clearport_audit_history_v3";
 const STAGE_CHECKS_STORAGE_KEY = "clearport_stage_checks_v1";
+const GUEST_FLEET_STORAGE_KEY = "clearport_guest_fleet_v1";
 const FX_INR_PER_USD = 86.5;
 
 const ROUTE_TITLES = {
   "/": "Overview",
-  "/tracker": "Track Shipment",
+  "/tracker": "Fleet & Track",
   "/workbench": "Document Audit",
   "/ports": "Ports & Routes",
   "/trade-intel": "Ports & Routes",
@@ -117,9 +118,21 @@ const INITIAL_ROUTE = normalizeRoute(window.location.pathname);
 const state = {
   route: INITIAL_ROUTE,
   role: "seller", // seller | buyer | cha | forwarder | banker
-  trackerStage: 1, // 0..6 focused stage in /tracker (default 1 = Factory Dispatch & Packing)
-  expandedStages: new Set([1]), // multi-open expandable stage accordion state (default Stage 2 Factory Dispatch open)
+  trackerStage: 1, // 0..6 focused stage in /tracker (default 1 = Factory -> Origin Port)
+  trackerInspectorTab: "steps", // steps | risks | savings | regulations
+  trackerTheaterMode: "globe", // globe | container
   stageManualChecks: loadStageManualChecks(),
+  fleet: {
+    loaded: false,
+    isPersisted: false,
+    shipments: [],
+    guestShipments: loadGuestFleetShipments(),
+    filter: "ALL", // ALL | ACTION_REQUIRED | FACTORY | IN_TRANSIT | CLEARED
+    search: "",
+    activeId: null,
+    busy: false,
+  },
+  globeShowFleet: true,
   devTab: INITIAL_ROUTE === "/documents" ? "documents" : INITIAL_ROUTE === "/api-console" ? "api" : "rules", // rules | documents | api
   health: {
     status: "loading",
@@ -212,6 +225,22 @@ function loadStageManualChecks() {
   } catch {
     return {};
   }
+}
+
+function loadGuestFleetShipments() {
+  try {
+    const raw = localStorage.getItem(GUEST_FLEET_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGuestFleetShipments() {
+  try {
+    localStorage.setItem(GUEST_FLEET_STORAGE_KEY, JSON.stringify(state.fleet.guestShipments.slice(0, 15)));
+  } catch { /* ignore */ }
 }
 
 function saveStageManualChecks() {
@@ -850,7 +879,7 @@ function buildLifecycleStages(report, eff, c) {
         seller: {
           ownerTask: "Once cargo leaves your factory gate, freeze the calibrated weighbridge Gross/Net weights, verify Invoice Field 45A wording, and send E-Way Bill + GST LUT + Packing List to your CHA immediately.",
           handoffTo: "Transporter & Licensed CHA (Origin Customs)",
-          complianceTrap: "Dispatching with a shortened Invoice description (omitting 'Grade EN24, Heat Treated') guarantees a CRITICAL UCP 600 Art. 18(c) bank refusal even if the physical steel is perfect.",
+          complianceTrap: "Dispatching with a shortened Invoice description (omitting required LC Field 45A alloy, grade, or process specifications) guarantees a CRITICAL UCP 600 Art. 18(c) bank refusal even if the physical cargo is compliant.",
         },
         buyer: {
           ownerTask: "Request factory pre-shipment photos (crate markings, RFID e-seal, weighbridge slip) and verify draft Commercial Invoice matches your LC Field 45A before the container gates in.",
@@ -1181,6 +1210,545 @@ function buildLifecycleStages(report, eff, c) {
     const summary = summarizeStage(def.ruleIds, def.subSteps, def.baseActive);
     return { ...def, ...summary };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Shipment Fleet Management & Per-Leg Readiness / Risk / Savings Engine
+// ---------------------------------------------------------------------------
+
+const FLEET_STAGE_SHORT = [
+  "Contract & LC",
+  "Factory → Port",
+  "Indian Customs",
+  "Port Gate & B/L",
+  "Ocean Transit",
+  "Dest Port",
+  "Bank & RBI",
+];
+
+function getCombinedFleetShipments() {
+  const base = Array.isArray(state.fleet.shipments) ? state.fleet.shipments : [];
+  const extras = !state.auth.authenticated && Array.isArray(state.fleet.guestShipments)
+    ? state.fleet.guestShipments
+    : [];
+  const combined = [...extras, ...base];
+  const eff = getEffectiveMetrics();
+  const c = state.report ? deriveCorridor(state.report) : null;
+  const plGross = Number(state.report?.extracted_bundle?.packing_list?.gross_weight_kg ?? c?.grossWeightKg ?? 4820);
+  const blGross = Number(state.report?.extracted_bundle?.bill_of_lading?.gross_weight_kg ?? plGross);
+  const hasWeightBlocker = Boolean(eff && eff.active.some((d) => d.id === "UCP-006A" || d.id === "UCP-006C"));
+
+  return combined.map((s) => {
+    if (!s.is_linked_sample || !state.report || !eff) return s;
+    const isClear = eff.status === "CLEAR";
+    const activeCount = eff.active.length;
+    const readiness = isClear ? 100 : Math.max(48, Math.round((state.report.rules_passed / Math.max(1, state.report.rules_checked)) * 100));
+    return {
+      ...s,
+      value_usd: Number(c?.amount || s.value_usd),
+      packages: Number(c?.packages || s.packages),
+      pl_gross_kg: plGross,
+      bl_gross_kg: hasWeightBlocker ? blGross : plGross,
+      discrepancy_count: activeCount,
+      status: isClear ? "CLEARED" : "ACTION_REQUIRED",
+      current_stage_idx: isClear ? 4 : s.current_stage_idx,
+      readiness_pct: readiness,
+      savings_usd: Number(eff.totalExposure > 0 ? eff.totalExposure : s.savings_usd),
+      risk_headline: isClear
+        ? "All 22 deterministic UCP 600, SOLAS VGM & ICEGATE checks cleared — ready for bank presentation"
+        : `${activeCount} active compliance blockers (${fmtMoneyWhole(eff.totalExposure, "USD")} exposure) before sailing`,
+    };
+  });
+}
+
+function getActiveFleetShipment() {
+  const all = getCombinedFleetShipments();
+  if (!all.length) return null;
+  if (state.fleet.activeId) {
+    const found = all.find((s) => s.id === state.fleet.activeId);
+    if (found) return found;
+  }
+  const linked = all.find((s) => s.is_linked_sample) || all[0];
+  state.fleet.activeId = linked.id;
+  return linked;
+}
+
+function computeFleetKpis(shipments) {
+  const list = Array.isArray(shipments) ? shipments : [];
+  const total = list.length;
+  const actionCount = list.filter((s) => s.status === "ACTION_REQUIRED").length;
+  const transitCount = list.filter((s) => s.status === "IN_TRANSIT").length;
+  const clearedCount = list.filter((s) => s.status === "CLEARED").length;
+  const totalValue = list.reduce((sum, s) => sum + Number(s.value_usd || 0), 0);
+  const totalSavings = list.reduce((sum, s) => sum + Number(s.savings_usd || 0), 0);
+  const avgReady = total > 0 ? Math.round(list.reduce((sum, s) => sum + Number(s.readiness_pct || 0), 0) / total) : 0;
+  return { total, actionCount, transitCount, clearedCount, totalValue, totalSavings, avgReady };
+}
+
+function buildStageDeepInsights(stage, activeShp, eff, c, liveDem) {
+  const stageIdx = (stage?.stageNum || 1) - 1;
+  const isLinked = !activeShp || activeShp.is_linked_sample;
+  const valUsd = Number(activeShp?.value_usd || c.amount || 142500);
+  const plWt = Number(activeShp?.pl_gross_kg ?? c.grossWeightKg ?? 4820);
+  const blWt = Number(activeShp?.bl_gross_kg ?? plWt);
+  const wtDiff = Math.abs(plWt - blWt);
+  const factoryLoc = activeShp?.factory_location || "Chakan MIDC, Pune";
+  const originPort = activeShp?.origin_port || c.originRaw;
+  const destPort = activeShp?.dest_port || c.destRaw;
+  const rodtepEst = Math.round(valUsd * 0.01);
+  const demUsd = Math.round(liveDem?.totalUsd || 1750);
+
+  const stageStepDone = stage ? stage.opsDone : 0;
+  const stageStepTotal = stage ? Math.max(1, stage.totalSteps) : 1;
+  const readinessPct = isLinked
+    ? Math.round((stageStepDone / stageStepTotal) * 100)
+    : stageIdx < (activeShp?.current_stage_idx ?? 1)
+    ? 100
+    : stageIdx === (activeShp?.current_stage_idx ?? 1)
+    ? Number(activeShp?.readiness_pct || 72)
+    : 35;
+
+  const risksByStage = [
+    [
+      {
+        sev: "HIGH",
+        title: "Unworkable LC Field 44C shipment deadline or Field 47A clauses",
+        detail: `Accepting a tight shipment cutoff before factory production finishes forces a $150–$300 SWIFT MT707 LC amendment later.`,
+        actionLabel: "Compare LC Matrix",
+        actionType: "wb-tab",
+        actionVal: "matrix",
+      },
+      {
+        sev: "MEDIUM",
+        title: "Incoterm mismatch shifts unexpected marine risk onto you",
+        detail: `Confirm ${activeShp?.incoterm || c.incotermCode} freight & 110% marine insurance split before freezing sales contract.`,
+        actionLabel: "Check Incoterms",
+        actionType: "route",
+        actionVal: "/savings",
+      },
+    ],
+    [
+      {
+        sev: wtDiff > 0.5 ? "CRITICAL" : "HIGH",
+        title: wtDiff > 0.5
+          ? `Factory Weighbridge vs. B/L SOLAS VGM Mismatch (${wtDiff.toFixed(0)} kg)`
+          : `Factory-to-${activeShp?.origin_code || c.originCode} Gate-In Cut-Off & Weighbridge Drift`,
+        detail: wtDiff > 0.5
+          ? `Packing List (${plWt.toLocaleString("en-US")} kg) diverges from B/L (${blWt.toLocaleString("en-US")} kg) — causes terminal VGM hold & UCP 600 Art. 14(d) bank refusal.`
+          : `Calibrate weighbridge before truck leaves ${factoryLoc}; late drayage misses port Form 13 cut-off and rolls container by 7 days.`,
+        actionLabel: wtDiff > 0.5 && isLinked ? "Fix Weight Inline" : "Inspect 3D Container",
+        actionType: wtDiff > 0.5 && isLinked ? "fix" : "theater-container",
+        actionVal: wtDiff > 0.5 && isLinked ? "UCP-006A" : "vgm",
+      },
+      {
+        sev: isLinked && eff?.active?.some((d) => d.id === "UCP-005") ? "CRITICAL" : "MEDIUM",
+        title: "Invoice goods wording omits LC Field 45A alloy/grade specs",
+        detail: `Shortening the Commercial Invoice description at factory dispatch triggers an automatic UCP 600 Art. 18(c) refusal even if physical crates are compliant.`,
+        actionLabel: isLinked && eff?.active?.some((d) => d.id === "UCP-005") ? "Fix Description Inline" : "Ask AI About Spec",
+        actionType: isLinked && eff?.active?.some((d) => d.id === "UCP-005") ? "fix" : "ai",
+        actionVal: isLinked && eff?.active?.some((d) => d.id === "UCP-005") ? "UCP-005" : `Check factory dispatch checklist from ${factoryLoc} to ${originPort}.`,
+      },
+    ],
+    [
+      {
+        sev: isLinked && eff?.active?.some((d) => d.id === "IND-001" || d.id === "IND-002") ? "HIGH" : "MEDIUM",
+        title: "RoDTEP claim forfeiture or 8-digit ITC-HS conflict at ICEGATE",
+        detail: `Filing Shipping Bill without RODTEP=Y or with conflicting 8-digit HS (${activeShp?.hs_code || c.hsCode}) forfeits ~${fmtMoneyWhole(rodtepEst, "USD")} duty credit permanently after LEO.`,
+        actionLabel: isLinked && eff?.active?.some((d) => d.id === "IND-002") ? "Fix HS & RoDTEP Inline" : "Check HS Duties",
+        actionType: isLinked && eff?.active?.some((d) => d.id === "IND-002") ? "fix" : "route",
+        actionVal: isLinked && eff?.active?.some((d) => d.id === "IND-002") ? "IND-002" : "/savings",
+      },
+      {
+        sev: "MEDIUM",
+        title: "SCOMET dual-use export control hold on precision metal parts",
+        detail: "Verify non-SCOMET technical declaration & e-Sanchit upload before RMS examination to prevent multi-day customs detention.",
+        actionLabel: "Ask AI About ICEGATE",
+        actionType: "ai",
+        actionVal: `Check ICEGATE, RoDTEP and SCOMET compliance for HS ${activeShp?.hs_code || c.hsCode}.`,
+      },
+    ],
+    [
+      {
+        sev: isLinked && eff?.active?.some((d) => d.id === "UCP-001") ? "CRITICAL" : "HIGH",
+        title: "Vessel sailing past LC Field 44C Latest Shipment Date",
+        detail: "A B/L Shipped On Board date even 1 day past Field 44C is an incurable UCP 600 Art. 14(c) discrepancy requiring applicant waiver.",
+        actionLabel: isLinked && eff?.active?.some((d) => d.id === "UCP-001") ? "Fix B/L Date Inline" : "Open Document Audit",
+        actionType: isLinked && eff?.active?.some((d) => d.id === "UCP-001") ? "fix" : "route",
+        actionVal: isLinked && eff?.active?.some((d) => d.id === "UCP-001") ? "UCP-001" : "/workbench",
+      },
+      {
+        sev: "MEDIUM",
+        title: "Claused Bill of Lading or EGM weight divergence",
+        detail: "Review carrier draft B/L before release to ensure Clean On Board notation and identical weight/package tally.",
+        actionLabel: "Inspect 3D Container",
+        actionType: "theater-container",
+        actionVal: "vgm",
+      },
+    ],
+    [
+      {
+        sev: "HIGH",
+        title: "Red Sea / Suez Canal disruption adding +12 days via Cape of Good Hope",
+        detail: `Vessel rerouting shifts ETA, triggers War/SRCC insurance clauses, and can push Original B/L presentation past the 21-day UCP 600 window.`,
+        actionLabel: "Check Live Port Alerts",
+        actionType: "route",
+        actionVal: "/ports",
+      },
+      {
+        sev: "MEDIUM",
+        title: "Marine insurance certificate dated after B/L or under 110% CIF value",
+        detail: `UCP 600 Art. 28 requires transferable ICC-A cover of at least ${fmtMoneyWhole(valUsd * 1.1, "USD")} dated on or before shipment.`,
+        actionLabel: "Verify 110% Cover",
+        actionType: "route",
+        actionVal: "/savings",
+      },
+    ],
+    [
+      {
+        sev: "HIGH",
+        title: `Destination terminal demurrage & detention clock at ${activeShp?.dest_code || c.destCode}`,
+        detail: `Late B/L courier arrival or unfiled EORI/EU ICS2 pre-clearance accrues ~${fmtMoneyWhole(demUsd, "USD")} (${fmtInr(liveDem?.totalInr || 152500)}) across ${state.routeIntelForm.delay_days} delayed days.`,
+        actionLabel: "Model Delay Cost",
+        actionType: "route",
+        actionVal: "/ports",
+      },
+      {
+        sev: "MEDIUM",
+        title: "Destination customs HS valuation query",
+        detail: `Share verified PDF copies with ${activeShp?.counterparty || c.applicantShort}'s broker 5 days before ETA to pre-clear duties.`,
+        actionLabel: "Download PDF Dossier",
+        actionType: "pdf",
+        actionVal: "",
+      },
+    ],
+    [
+      {
+        sev: "HIGH",
+        title: "Missing the 21-day UCP 600 Art. 14(c) bank presentation cutoff",
+        detail: "Stale documents or cent-level invoice overdrawing let the issuing bank reject payment cleanly under UCP 600 Art. 16.",
+        actionLabel: "Open Document Audit",
+        actionType: "route",
+        actionVal: "/workbench",
+      },
+      {
+        sev: "MEDIUM",
+        title: "Unclosed Shipping Bill in RBI EDPMS beyond 9 months",
+        detail: "Match inward bank remittance (IRM) to generate e-BRC on DGFT so your IEC never hits the RBI Caution List.",
+        actionLabel: "Ask AI About e-BRC",
+        actionType: "ai",
+        actionVal: "Walk me through closing RBI EDPMS and e-BRC cleanly after LC payment arrives.",
+      },
+    ],
+  ];
+
+  const savingsByStage = [
+    [
+      { title: "Avoid SWIFT MT707 LC Amendment Fees", amountUsd: 250, note: "Catch impossible Field 44C dates & 47A clauses before advising bank acceptance." },
+      { title: "Optimize FOB vs. CIF Freight Margin", amountUsd: Math.round(valUsd * 0.008), note: "Benchmark forwarder ocean quotes before locking Incoterms 2020 on contract." },
+    ],
+    [
+      { title: "Zero-IGST Working Capital via GST LUT (RFD-11)", amountUsd: Math.round(valUsd * 0.018), note: "Eliminate 18% upfront IGST cash lockup at factory gate dispatch." },
+      { title: "Prevent Weighbridge Re-Weigh & Container Roll-Over", amountUsd: 420, note: `Self-seal with RFID bottle e-seal at ${factoryLoc} and match SOLAS VGM before gate-in.` },
+    ],
+    [
+      { title: "Recover Full Indian RoDTEP Duty Credit", amountUsd: rodtepEst, note: `Print mandatory RoDTEP intent & align 8-digit HS (${activeShp?.hs_code || c.hsCode}) before LEO.` },
+      { title: "Eliminate ICEGATE Query & Sec. 149 Amendment Delays", amountUsd: 350, note: "Pre-validate Invoice, Packing List & Shipping Bill checklist before filing." },
+    ],
+    [
+      { title: "Eliminate LC Bank Discrepancy & Cable Fees", amountUsd: Math.max(300, Math.round(eff?.bankFee || 450)), note: "Fix B/L weight, date & Clean On Board clauses on the draft B/L before carrier release." },
+      { title: "Avoid Terminal Shut-Out & Storage Charges", amountUsd: 380, note: `Submit Form 13 + SOLAS VGM 24h prior to ${activeShp?.origin_code || c.originCode} port cutoff.` },
+    ],
+    [
+      { title: "Cut Suez/Port Delay Exposure with Proactive Rerouting", amountUsd: demUsd, note: "Compare Suez vs. Cape lead times early and issue buyer delay notices before storage accrues." },
+      { title: "Right-Size 110% ICC-A Marine Cover", amountUsd: Math.round(valUsd * 0.0025), note: "Insure exact UCP 600 Art. 28 110% requirement without duplicate forwarder surcharges." },
+    ],
+    [
+      { title: "Avoid Destination Demurrage & Detention", amountUsd: demUsd, note: `Negotiate 14+ free days at ${destPort} and pre-file EORI / ICS2 5 days pre-ETA.` },
+      { title: "Faster Title Release via Clean Bank Courier", amountUsd: 450, note: "Zero bank holds mean endorsed 3/3 Original B/Ls arrive well inside terminal free-time." },
+    ],
+    [
+      { title: "Zero Discrepancy Deductions at Bank Settlement", amountUsd: Math.max(300, Math.round(eff?.bankFee || 450)), note: "Present 22/22 verified documents inside the 21-day Art. 14(c) window for clean honour." },
+      { title: "Monetize RoDTEP e-Scrip & Close RBI EDPMS Fast", amountUsd: rodtepEst, note: "Reconcile EGM + FIRC immediately to unlock tradable DGFT duty credit scrips." },
+    ],
+  ];
+
+  const risks = risksByStage[stageIdx] || risksByStage[1];
+  const savings = savingsByStage[stageIdx] || savingsByStage[1];
+  const legSavingsTotal = savings.reduce((acc, item) => acc + Number(item.amountUsd || 0), 0);
+
+  return {
+    readinessPct,
+    risks,
+    savings,
+    legSavingsTotal,
+    factoryLoc,
+    originPort,
+    destPort,
+  };
+}
+
+async function fetchFleetShipments() {
+  try {
+    const res = await fetch(`/api/fleet/shipments?role=${encodeURIComponent(state.role)}`, {
+      credentials: "same-origin",
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.fleet.loaded = true;
+    state.fleet.isPersisted = Boolean(data.is_persisted);
+    state.fleet.shipments = Array.isArray(data.shipments) ? data.shipments : [];
+    const combined = getCombinedFleetShipments();
+    if (!state.fleet.activeId || !combined.some((s) => s.id === state.fleet.activeId)) {
+      const linked = combined.find((s) => s.is_linked_sample) || combined[0];
+      state.fleet.activeId = linked ? linked.id : null;
+    }
+    if (state.route === "/tracker" || state.route === "/ports" || state.route === "/") {
+      render();
+    }
+  } catch {
+    state.fleet.loaded = true;
+  }
+}
+
+function selectFleetShipment(shipmentId, { switchStage = true } = {}) {
+  const all = getCombinedFleetShipments();
+  const target = all.find((s) => s.id === shipmentId);
+  if (!target) return;
+  state.fleet.activeId = target.id;
+  if (switchStage) {
+    state.trackerStage = Math.max(0, Math.min(6, Number(target.current_stage_idx ?? 1)));
+  }
+  state.routeIntelForm.origin_port = target.origin_port;
+  state.routeIntelForm.destination_port = target.dest_port;
+  state.routeIntelForm.cargo_type = target.cargo_title;
+  state.routeIntelForm.container_value_inr = Math.round(Number(target.value_usd || 125000) * FX_INR_PER_USD);
+  state.routeIntelForm.buyer_name = target.counterparty;
+  state.routeIntelForm.lc_number = target.lc_number;
+  showToast(`Focused ${target.shipment_code} (${target.origin_code} → ${target.dest_code}).`, "info");
+  const root = document.getElementById("view-root");
+  if (state.route === "/tracker" && root && root.querySelector("#tracker-command-theater")) {
+    syncTrackerUiInPlace(root, { update3d: true, flyTo: true });
+    return;
+  }
+  if ((state.route === "/ports" || state.route === "/trade-intel") && root && root.querySelector("#ports-globe-canvas")) {
+    syncPortsGlobeUiInPlace(root, { flyTo: true });
+    return;
+  }
+  render();
+}
+
+async function deleteFleetShipment(shipmentId) {
+  const target = getCombinedFleetShipments().find((s) => s.id === shipmentId);
+  if (!target || target.is_linked_sample) return;
+  if (state.auth.authenticated && !String(shipmentId).startsWith("guest-")) {
+    try {
+      const res = await fetch(`/api/fleet/shipments/${encodeURIComponent(shipmentId)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      if (!res.ok && res.status !== 204) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(formatApiError(res.status, data.detail, "Could not remove shipment."));
+      }
+      state.fleet.shipments = state.fleet.shipments.filter((s) => s.id !== shipmentId);
+    } catch (err) {
+      showToast(err.message || "Could not remove shipment.", "error");
+      return;
+    }
+  } else {
+    state.fleet.guestShipments = state.fleet.guestShipments.filter((s) => s.id !== shipmentId);
+    state.fleet.shipments = state.fleet.shipments.filter((s) => s.id !== shipmentId);
+    saveGuestFleetShipments();
+  }
+  if (state.fleet.activeId === shipmentId) {
+    const remaining = getCombinedFleetShipments();
+    state.fleet.activeId = remaining[0]?.id || null;
+  }
+  showToast(`Removed ${target.shipment_code} from your fleet.`, "info");
+  const root = document.getElementById("view-root");
+  if (state.route === "/tracker" && root && root.querySelector("#tracker-command-theater")) {
+    syncTrackerUiInPlace(root, { update3d: true, flyTo: true });
+    return;
+  }
+  render();
+}
+
+function openAddShipmentDialog() {
+  const dlg = document.getElementById("add-shipment-dialog");
+  if (!dlg) return;
+  const errEl = document.getElementById("add-shp-error");
+  if (errEl) { errEl.textContent = ""; errEl.classList.add("hidden"); }
+  const dirEl = document.getElementById("shp-direction");
+  if (dirEl) dirEl.value = state.role === "buyer" ? "inbound" : "outbound";
+  if (!dlg.open) dlg.showModal();
+  document.getElementById("shp-cargo")?.focus();
+}
+
+async function submitAddShipmentForm(e) {
+  e.preventDefault();
+  const errEl = document.getElementById("add-shp-error");
+  const setErr = (msg) => {
+    if (!errEl) return;
+    errEl.textContent = msg || "";
+    errEl.classList.toggle("hidden", !msg);
+  };
+  setErr("");
+
+  const cargo_title = document.getElementById("shp-cargo")?.value?.trim() || "";
+  const counterparty = document.getElementById("shp-counterparty")?.value?.trim() || "";
+  const factory_location = document.getElementById("shp-factory")?.value?.trim() || "Chakan MIDC, Pune";
+  const direction = document.getElementById("shp-direction")?.value || "outbound";
+  const origin_code = document.getElementById("shp-origin")?.value || "INNSA";
+  const dest_code = document.getElementById("shp-dest")?.value || "NLRTM";
+  const value_usd = Number(document.getElementById("shp-value")?.value || 125000);
+  const packages = Math.max(1, Math.round(Number(document.getElementById("shp-packages")?.value || 24)));
+  const pl_gross_kg = Number(document.getElementById("shp-weight")?.value || 4200);
+  const container_number = document.getElementById("shp-container")?.value?.trim() || "MSKU 918442 7";
+  const incoterm = document.getElementById("shp-incoterm")?.value || "CIF";
+  const hs_code = document.getElementById("shp-hs")?.value?.trim() || "8483.10.99";
+  const current_stage_idx = Math.max(0, Math.min(6, Number(document.getElementById("shp-stage")?.value || 1)));
+
+  if (cargo_title.length < 2 || counterparty.length < 2) {
+    setErr("Please enter both cargo description and buyer/supplier name.");
+    return;
+  }
+  if (!Number.isFinite(value_usd) || value_usd < 1 || !Number.isFinite(pl_gross_kg) || pl_gross_kg < 1 || container_number.length < 4 || hs_code.length < 4) {
+    setErr("Enter valid positive USD value, gross weight (kg), container number (4+ chars), and HS code (4+ chars).");
+    return;
+  }
+
+  const submitBtn = document.getElementById("add-shp-submit");
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    let created;
+    if (state.auth.authenticated) {
+      const res = await fetch("/api/fleet/shipments", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          direction,
+          cargo_title,
+          counterparty,
+          factory_location,
+          origin_code,
+          dest_code,
+          container_number,
+          incoterm,
+          hs_code,
+          value_usd,
+          packages,
+          pl_gross_kg,
+          current_stage_idx,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "Could not save shipment."));
+      created = data;
+      state.fleet.shipments = [created, ...state.fleet.shipments];
+    } else {
+      const codeNum = Math.floor(1000 + Math.random() * 8999);
+      const oPort = MARITIME_PORTS[origin_code] || MARITIME_PORTS.INNSA;
+      const dPort = MARITIME_PORTS[dest_code] || MARITIME_PORTS.NLRTM;
+      created = {
+        id: `guest-${Date.now()}`,
+        shipment_code: `SHP-26-${codeNum}`,
+        direction,
+        cargo_title,
+        counterparty,
+        factory_location,
+        origin_port: oPort.label,
+        origin_code,
+        dest_port: dPort.label,
+        dest_code,
+        corridor_id: `${origin_code}-${dest_code}`,
+        container_number,
+        vessel_name: "MV Maersk Horizon",
+        lc_number: `LC-2026-${codeNum}`,
+        incoterm,
+        hs_code,
+        value_usd,
+        packages,
+        pl_gross_kg,
+        bl_gross_kg: pl_gross_kg,
+        current_stage_idx,
+        status: current_stage_idx === 6 ? "CLEARED" : "IN_TRANSIT",
+        readiness_pct: current_stage_idx === 6 ? 100 : Math.min(94, 58 + current_stage_idx * 7),
+        savings_usd: Math.round(value_usd * 0.0115 + 350),
+        discrepancy_count: 0,
+        etd_date: "2026-12-26",
+        eta_date: "2027-01-17",
+        risk_headline: `Live tracking active from ${factory_location} via ${origin_code} → ${dest_code}`,
+        is_linked_sample: false,
+        created_at_utc: new Date().toISOString(),
+      };
+      state.fleet.guestShipments = [created, ...state.fleet.guestShipments];
+      saveGuestFleetShipments();
+    }
+
+    document.getElementById("add-shipment-form")?.reset();
+    document.getElementById("add-shipment-dialog")?.close();
+    selectFleetShipment(created.id, { switchStage: true });
+    showToast(
+      state.auth.authenticated
+        ? `Added ${created.shipment_code} to your persisted SQLite fleet.`
+        : `Added ${created.shipment_code} to your browser fleet (sign in anytime to sync across devices).`,
+      "success"
+    );
+  } catch (err) {
+    setErr(err.message || "Could not add shipment.");
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+async function advanceActiveFleetStage() {
+  const shp = getActiveFleetShipment();
+  if (!shp || shp.is_linked_sample) return;
+  const nextStage = Math.min(6, Number(shp.current_stage_idx ?? 0) + 1);
+  const nextStatus = nextStage === 6 ? "CLEARED" : "IN_TRANSIT";
+  const nextReady = nextStage === 6 ? 100 : Math.min(96, 62 + nextStage * 6);
+
+  if (state.auth.authenticated && !String(shp.id).startsWith("guest-")) {
+    try {
+      const res = await fetch(`/api/fleet/shipments/${encodeURIComponent(shp.id)}`, {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          current_stage_idx: nextStage,
+          status: nextStatus,
+          readiness_pct: nextReady,
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(formatApiError(res.status, data.detail, `Could not advance shipment (HTTP ${res.status}).`));
+      }
+      const updated = await res.json();
+      state.fleet.shipments = state.fleet.shipments.map((s) => (s.id === updated.id ? updated : s));
+    } catch (err) {
+      showToast(err.message || "Could not advance shipment stage. Please retry.", "error");
+      return;
+    }
+  } else {
+    state.fleet.guestShipments = state.fleet.guestShipments.map((s) =>
+      s.id === shp.id ? { ...s, current_stage_idx: nextStage, status: nextStatus, readiness_pct: nextReady } : s
+    );
+    state.fleet.shipments = state.fleet.shipments.map((s) =>
+      s.id === shp.id ? { ...s, current_stage_idx: nextStage, status: nextStatus, readiness_pct: nextReady } : s
+    );
+    saveGuestFleetShipments();
+  }
+  state.trackerStage = nextStage;
+  showToast(`${shp.shipment_code} advanced to Stage ${nextStage + 1}: ${FLEET_STAGE_SHORT[nextStage]}.`, "success");
+  const root = document.getElementById("view-root");
+  if (state.route === "/tracker" && root && root.querySelector("#tracker-command-theater")) {
+    syncTrackerUiInPlace(root, { update3d: true, flyTo: true });
+    return;
+  }
+  render();
 }
 
 // ---------------------------------------------------------------------------
@@ -1687,6 +2255,9 @@ function isDeveloperRoute(route) {
 function setRole(role) {
   state.role = VALID_ROLES.has(role) ? role : "seller";
   syncChrome();
+  if (!state.auth.authenticated) {
+    fetchFleetShipments();
+  }
   render();
   announce(`Switched view to ${ROLE_LABELS[state.role] || "Exporter (Seller)"}`);
 }
@@ -1854,36 +2425,41 @@ function setRoute(path, { replace = false, skipRender = false, scrollTop = true,
 }
 
 // ---------------------------------------------------------------------------
-// Shared Visual Components (Sea Corridor SVG, Risk Gauge, Citations)
+// Shared Visual Components (Risk Gauge, Grounding Citations)
 // ---------------------------------------------------------------------------
 
-function renderCorridorSvgHtml(eff, report) {
+function renderWorkbenchCorridorSummaryHtml(eff, report) {
   const c = deriveCorridor(report || state.report);
   const st = eff?.status || "REJECT_RISK";
-  const color = st === "CLEAR" ? "#10B981" : st === "WARNING" ? "#F59E0B" : "#EF4444";
-  const dash = st === "CLEAR" ? "0" : st === "WARNING" ? "125" : "245";
-  const tx = st === "CLEAR" ? "translate(382px, 48px)" : st === "WARNING" ? "translate(282px, 68px)" : "translate(152px, 38px)";
+  const plGross = Number(report?.extracted_bundle?.packing_list?.gross_weight_kg ?? c.grossWeightKg ?? 0);
+  const blGross = Number(report?.extracted_bundle?.bill_of_lading?.gross_weight_kg ?? plGross);
+  const wtDiff = Math.abs(plGross - blGross);
+  const statusPill =
+    st === "CLEAR"
+      ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
+      : "bg-red-500/20 border-red-400/50 text-red-200";
   return `
-    <svg viewBox="0 0 420 110" class="w-full h-auto block" role="img" aria-label="Ocean shipping route from ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)}">
-      <line x1="0" y1="56" x2="420" y2="56" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 4" />
-      <path d="M 38 56 C 95 56, 105 38, 152 38 C 215 38, 225 68, 282 68 C 325 68, 345 48, 382 48" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.5" stroke-dasharray="5 5" />
-      <path class="corridor-route-fill" d="M 38 56 C 95 56, 105 38, 152 38 C 215 38, 225 68, 282 68 C 325 68, 345 48, 382 48" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-dasharray="372" stroke-dashoffset="${dash}" />
-      <circle cx="38" cy="56" r="5" fill="#0A2540" stroke="#38BDF8" stroke-width="2" />
-      <text x="38" y="80" text-anchor="middle" fill="#E2E8F0" font-family="IBM Plex Sans, sans-serif" font-size="9" font-weight="600">Factory</text>
-      <circle cx="152" cy="38" r="6" fill="#0A2540" stroke="${color}" stroke-width="2.2" />
-      <text x="152" y="20" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">${escapeHtml(c.originCode)}</text>
-      <text x="152" y="57" text-anchor="middle" fill="#CBD5E1" font-family="IBM Plex Sans, sans-serif" font-size="8.5">${escapeHtml(c.originShort)}</text>
-      <circle cx="282" cy="68" r="4.5" fill="#0A2540" stroke="#94A3B8" stroke-width="1.8" />
-      <text x="282" y="88" text-anchor="middle" fill="#CBD5E1" font-family="IBM Plex Sans, sans-serif" font-size="8.5">${escapeHtml(c.midpointLabel)}</text>
-      <circle cx="382" cy="48" r="6" fill="#0A2540" stroke="${st === "CLEAR" ? "#10B981" : "#94A3B8"}" stroke-width="2" />
-      <text x="382" y="29" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">${escapeHtml(c.destCode)}</text>
-      <text x="382" y="69" text-anchor="middle" fill="#CBD5E1" font-family="IBM Plex Sans, sans-serif" font-size="8.5">${escapeHtml(c.destShort)}</text>
-      <g class="vessel-marker" style="transform: ${tx}">
-        <polygon points="-9,-3 9,-3 6,4 -7,4" fill="${color}" />
-        <rect x="-5" y="-8" width="7" height="5" rx="1" fill="#FFFFFF" />
-        <rect x="-1" y="-11" width="2" height="3" fill="#CBD5E1" />
-      </g>
-    </svg>`;
+    <div class="space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-mono text-xs font-semibold text-sky-300">${escapeHtml(c.originCode)} &rarr; ${escapeHtml(c.destCode)}</span>
+        <span class="px-2 py-0.5 rounded-full border text-[10px] font-mono font-semibold ${statusPill}">
+          ${st === "CLEAR" ? "VOYAGE CLEARED" : `${eff?.active?.length || 0} HOLD${eff?.active?.length === 1 ? "" : "S"}`}
+        </span>
+      </div>
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+          <span class="text-[10px] text-slate-400 block">Cutoff (Art. 14c)</span>
+          <span class="font-mono font-semibold text-white tabular-nums">${escapeHtml(report?.presentation_deadline || c.expiryDate)}</span>
+        </div>
+        <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+          <span class="text-[10px] text-slate-400 block">SOLAS VGM Delta</span>
+          <span class="font-mono font-semibold tabular-nums ${wtDiff > 0.5 ? "text-red-300" : "text-emerald-300"}">${wtDiff > 0.5 ? `${wtDiff.toFixed(0)} kg` : "0.0 kg Clear"}</span>
+        </div>
+      </div>
+      <a href="/tracker" data-nav="/tracker" class="btn-tactile w-full min-h-[40px] px-3 rounded-lg bg-white/10 hover:bg-brand border border-white/15 text-white text-xs font-semibold inline-flex items-center justify-center">
+        Inspect in 3D Fleet &amp; Container Theater
+      </a>
+    </div>`;
 }
 
 function renderRiskGaugeHtml(riskScore, status) {
@@ -2038,6 +2614,8 @@ function viewOverview() {
     },
   };
   const rolePanel = icpProfiles[activeRole] || icpProfiles.seller;
+  const fleetList = getCombinedFleetShipments();
+  const fleetKpis = computeFleetKpis(fleetList);
 
   return `
     <!-- 1. Full-Bleed Blue-Hour Container Terminal Hero -->
@@ -2049,12 +2627,12 @@ function viewOverview() {
             <h1 class="display-h1 font-display font-bold text-4xl sm:text-5xl lg:text-[52px] leading-[1.08] text-white">
               Ship across borders without delays or surprise fees.
             </h1>
-            <p class="text-base sm:text-lg text-slate-200 leading-relaxed max-w-[54ch]">
-              ClearPort gives exporters, importers, customs brokers, forwarders, and trade banks stage-by-stage visibility from factory gate to settlement — backed by 22 deterministic UCP 600 &amp; Indian Customs compliance checks.
+            <p class="text-base sm:text-lg text-slate-200 leading-relaxed max-w-[50ch]">
+              Track your entire monthly shipment fleet from factory gate to settlement in 3D, backed by 22 deterministic UCP 600 &amp; Indian Customs compliance checks.
             </p>
             <div class="flex flex-wrap items-center gap-3.5 pt-2">
               <a href="/tracker" data-nav="/tracker" class="btn-tactile inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold text-sm">
-                <span>Explore 7-stage tracker</span>
+                <span>Open 3D Fleet &amp; Tracker</span>
               </a>
               <a href="/workbench" data-nav="/workbench" class="btn-tactile inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-lg border border-white/30 bg-white/10 hover:bg-white/20 text-white font-semibold text-sm">
                 <span>Audit shipping PDFs</span>
@@ -2062,37 +2640,36 @@ function viewOverview() {
             </div>
           </div>
 
-          <!-- Right Elevated Pure-White Floating Live Shipment Overview Card -->
+          <!-- Right Elevated Pure-White Floating Live Fleet & Shipment Card -->
           <div class="lg:col-span-6">
             ${
               !state.report
                 ? `<div class="card-float p-6 sm:p-7 text-slate-900 space-y-4">
                     <div class="flex items-center justify-between">
-                      <span class="text-xs font-medium text-slate-500">Live Shipment Overview</span>
-                      <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-brand-soft text-brand">Loading shipment…</span>
+                      <span class="text-xs font-medium text-slate-500">Live Fleet &amp; Shipment Overview</span>
+                      <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-brand-soft text-brand">Loading fleet…</span>
                     </div>
-                    <h2 class="font-display font-bold text-lg text-ocean-navy">Preparing Pune to Rotterdam trade dossier</h2>
+                    <h2 class="font-display font-bold text-lg text-ocean-navy">Preparing global trade workspace</h2>
                     <progress class="pipeline-progress" aria-label="Loading shipment overview"></progress>
-                    <p class="text-xs text-slate-500">Running 22-rule UCP 600, SOLAS VGM, and Indian Customs compliance checks.</p>
                   </div>`
                 : `<div class="card-float p-6 sm:p-7 text-slate-900 space-y-5">
               <!-- Card Header -->
               <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-hairline">
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-2">
-                    <span class="text-xs font-medium text-slate-500">Live Shipment Overview</span>
+                    <span class="text-xs font-medium text-slate-500">${fleetKpis.total || 5} Active Fleet Shipments</span>
                     <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                       docsClean ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"
                     }">
                       <span class="w-1.5 h-1.5 rounded-full ${docsClean ? "bg-emerald-600" : "bg-red-600"}"></span>
-                      ${docsClean ? "Cleared to Sail" : "Action Needed Before Sailing"}
+                      ${docsClean ? "Cleared to Sail" : `${fleetKpis.actionCount || 1} Needs Action`}
                     </span>
                   </div>
                   <h2 class="font-display font-bold text-lg sm:text-xl text-ocean-navy mt-1">
                     ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)}
                   </h2>
                   <p class="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
-                    LC ${escapeHtml(c.lcNumber)} &middot; ${fmtMoneyWhole(c.amount, c.currency)} &middot; ${escapeHtml(c.incotermCode)}
+                    LC ${escapeHtml(c.lcNumber)} &middot; ${fmtMoneyWhole(c.amount, c.currency)} &middot; Fleet: ${fmtMoneyWhole(fleetKpis.totalValue || c.amount, "USD")}
                   </p>
                 </div>
                 <div class="text-left sm:text-right shrink-0">
@@ -2426,474 +3003,727 @@ function viewOverview() {
 }
 
 // ---------------------------------------------------------------------------
-// VIEW 2: /tracker (Stitch-Grounded Expandable 7-Stage Factory-to-Bank Command View)
+// VIEW 2: /tracker (Multi-Shipment Fleet OS + Sci-Fi 3D Theater + Tabbed Leg Inspector)
 // ---------------------------------------------------------------------------
+
+function renderFleetCardsHtml(filteredFleet, activeShp) {
+  if (!filteredFleet.length) {
+    return `<div class="w-full p-4 rounded-lg bg-mist border border-hairline text-center text-xs text-slate-600">No shipments match that filter. Click <strong>All</strong> or <strong>+ Add Shipment</strong>.</div>`;
+  }
+  return filteredFleet
+    .map((s) => {
+      const isSel = activeShp && s.id === activeShp.id;
+      const dotCls =
+        s.status === "CLEARED" ? "bg-emerald-600" : s.status === "ACTION_REQUIRED" ? "bg-red-600" : "bg-brand";
+      const pillCls =
+        s.status === "CLEARED"
+          ? "bg-emerald-50 text-emerald-800"
+          : s.status === "ACTION_REQUIRED"
+          ? "bg-red-50 text-red-800"
+          : "bg-brand-soft text-brand";
+      const pillTxt =
+        s.status === "CLEARED" ? "Cleared" : s.status === "ACTION_REQUIRED" ? "Action" : "In Transit";
+      const readiness = Math.max(0, Math.min(100, Number(s.readiness_pct || 0)));
+      const stageLbl = FLEET_STAGE_SHORT[Math.max(0, Math.min(6, Number(s.current_stage_idx ?? 1)))] || "Factory";
+      return `
+        <div class="relative flex-none w-[238px] sm:w-[248px] snap-start">
+          <button
+            type="button"
+            data-select-shipment="${escapeHtml(s.id)}"
+            aria-pressed="${isSel}"
+            class="btn-tactile w-full text-left p-3 rounded-xl border transition-colors ${
+              isSel
+                ? "border-brand bg-brand-soft/60 ring-1 ring-brand/40"
+                : "border-hairline bg-white hover:border-slate-300"
+            }"
+          >
+            <div class="flex items-center justify-between gap-1.5 ${!s.is_linked_sample ? "pr-6" : ""}">
+              <span class="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-ocean-navy">
+                <span class="w-2 h-2 rounded-full ${dotCls}"></span>${escapeHtml(s.shipment_code)}
+              </span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${pillCls}">${pillTxt}</span>
+            </div>
+            <p class="font-display font-semibold text-xs text-ocean-navy truncate mt-1.5">${escapeHtml(s.cargo_title)}</p>
+            <p class="text-[11px] text-slate-500 truncate mt-0.5">
+              <span class="font-mono font-semibold text-slate-700">${escapeHtml(s.origin_code)}&rarr;${escapeHtml(s.dest_code)}</span> &middot; ${escapeHtml(s.counterparty)}
+            </p>
+            <div class="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-hairline/80 text-[11px] font-mono tabular-nums">
+              <span class="text-slate-600">${escapeHtml(stageLbl)}</span>
+              <span class="font-semibold text-ocean-navy">${readiness}% ready</span>
+            </div>
+          </button>
+          ${
+            !s.is_linked_sample
+              ? `<button type="button" data-delete-shipment="${escapeHtml(s.id)}" aria-label="Remove ${escapeHtml(s.shipment_code)} from fleet" title="Remove from fleet" class="absolute top-1.5 right-1.5 min-w-[28px] min-h-[28px] rounded-md text-slate-400 hover:text-red-700 hover:bg-red-50 text-sm font-bold inline-flex items-center justify-center">&times;</button>`
+              : ""
+          }
+        </div>`;
+    })
+    .join("");
+}
+
+function getFilteredFleetList() {
+  const allFleet = getCombinedFleetShipments();
+  const q = (state.fleet.search || "").trim().toLowerCase();
+  return allFleet.filter((s) => {
+    const f = state.fleet.filter;
+    if (f === "ACTION_REQUIRED" && s.status !== "ACTION_REQUIRED") return false;
+    if (f === "FACTORY" && Number(s.current_stage_idx ?? 0) > 2) return false;
+    if (f === "IN_TRANSIT" && s.status !== "IN_TRANSIT") return false;
+    if (f === "CLEARED" && s.status !== "CLEARED") return false;
+    if (q) {
+      const hay = `${s.shipment_code} ${s.cargo_title} ${s.counterparty} ${s.container_number} ${s.origin_code} ${s.dest_code} ${s.lc_number}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function buildNonSampleStageSteps(stageIdx, activeShp, liveDem) {
+  const lcKey = activeShp.lc_number || activeShp.shipment_code;
+  const curIdx = Number(activeShp.current_stage_idx ?? 1);
+  const passed = stageIdx < curIdx || activeShp.status === "CLEARED";
+  const plWt = Number(activeShp.pl_gross_kg || 0);
+  const blWt = Number(activeShp.bl_gross_kg ?? plWt);
+  const wtDiff = Math.abs(plWt - blWt);
+  const mkManual = (id, label, reg, detail, def = false) => {
+    const done = isManualStepDone(lcKey, id, passed || def);
+    return { kind: "manual", id, label, regulation: reg, status: done ? "DONE" : "ACTION", done, defaultChecked: passed || def, detail };
+  };
+  const mkStatus = (id, label, reg, ok, detail) => ({
+    kind: "rule",
+    id,
+    label,
+    regulation: reg,
+    status: ok ? "PASS" : "BLOCKER",
+    detail,
+    fixId: null,
+  });
+
+  const maps = [
+    [
+      mkStatus("FLEET-LC", `LC ${activeShp.lc_number} & ${activeShp.incoterm} Terms Verified`, "UCP 600 Art. 14", true, `Contract value ${fmtMoneyWhole(activeShp.value_usd, "USD")} aligned with ${activeShp.counterparty}.`),
+      mkManual("f0_proforma", "Confirm Latest Shipment & Expiry Window with Factory & Forwarder", "ICC Incoterms 2020", `Lock ETD ${activeShp.etd_date} and ETA ${activeShp.eta_date} before production.`, true),
+    ],
+    [
+      mkStatus("FLEET-VGM", "Factory Weighment & SOLAS VGM Parity", "IMO SOLAS / ISBP 821", wtDiff <= 0.5, wtDiff > 0.5 ? `Packing List (${plWt.toLocaleString("en-US")} kg) vs B/L (${blWt.toLocaleString("en-US")} kg): Δ ${wtDiff.toFixed(1)} kg.` : `Gross weight verified identically at ${plWt.toLocaleString("en-US")} kg across ${Number(activeShp.packages || 1)} packages.`),
+      mkManual("f1_eway", `Generate GST E-Way Bill & Active GST LUT (RFD-11) at ${activeShp.factory_location}`, "CGST Rule 138 / IGST", "Zero-rated export dispatch without 18% upfront IGST lockup.", curIdx >= 2),
+      mkManual("s2_eseal", `Apply RFID Bottle E-Seal on ${activeShp.container_number} & Dispatch to ${activeShp.origin_code}`, "CBIC Self-Sealing", "Record bottle seal photo & calibrated weighbridge slip before gate-out.", curIdx >= 2),
+    ],
+    [
+      mkStatus("FLEET-HS", `8-Digit ITC-HS (${activeShp.hs_code}) & RoDTEP Alignment`, "CBIC ICEGATE / DGFT", activeShp.status !== "ACTION_REQUIRED" || curIdx > 2, `Verify RODTEP = Y and non-SCOMET status on Shipping Bill prior to Let Export Order.`),
+      mkManual("f2_leo", `File ICEGATE Shipping Bill & Secure Let Export Order (LEO) at ${activeShp.origin_code}`, "Customs Act Sec. 50", "Confirm CHA checklist FOB value, AD Code, and e-CoO before vessel cut-off.", curIdx >= 3),
+    ],
+    [
+      mkStatus("FLEET-BL", `Clean On Board B/L & SOLAS VGM Verification (${activeShp.vessel_name})`, "UCP 600 Art. 20 & 27", wtDiff <= 0.5, `Carrier loading on ${activeShp.vessel_name} (${activeShp.origin_code} → ${activeShp.dest_code}) with ${Number(activeShp.packages || 1)} packages.`),
+      mkManual("f3_form13", `Submit Electronic Port Gate-In (Form 13) at ${activeShp.origin_code}`, "Terminal Gate-In", "Verify carrier EGM matches Shipping Bill container number and gross weight.", curIdx >= 4),
+    ],
+    [
+      { kind: "live_op", id: "f4_route", label: `Monitor Live Sea Corridor Alerts (${activeShp.origin_code} → ${activeShp.dest_code})`, regulation: "Live Maritime Bulletins", status: state.routeIntelResult ? "DONE" : "ACTION", done: Boolean(state.routeIntelResult), detail: activeShp.risk_headline || "Check live Red Sea/Suez/Cape port advisories and demurrage buffer." },
+      mkManual("f4_ins", `Verify 110% Marine Cargo Insurance (${fmtMoneyWhole(Number(activeShp.value_usd || 0) * 1.1, "USD")}) + War/SRCC`, "UCP 600 Art. 28", "Policy dated on or before B/L shipment date and transferable to buyer/bank.", curIdx >= 5),
+    ],
+    [
+      mkManual("f5_ics2", `Pre-File Import Customs / EORI & Share Verified PDFs 5 Days Pre-ETA (${activeShp.eta_date})`, "EU UCC / Destination Customs", `Prevents ~${fmtInr(liveDem?.totalInr || 152500)} demurrage & detention at ${activeShp.dest_code}.`, curIdx >= 6),
+      mkManual("f5_do", `Surrender Endorsed Original B/L & Collect Delivery Order at ${activeShp.dest_code}`, "Carrier Title Release", "Clear container within terminal free days and return empty container on time.", curIdx >= 6),
+    ],
+    [
+      mkStatus("FLEET-BANK", `Bank LC Presentation & Settlement (${activeShp.lc_number})`, "UCP 600 Art. 14(b)/(c)", activeShp.status === "CLEARED", `Collect ${fmtMoneyWhole(activeShp.value_usd, "USD")} within the 21-day presentation window with zero discrepancy deductions.`),
+      mkManual("f6_ebrc", "Claim RoDTEP e-Scrip & Close Shipping Bill in RBI EDPMS / e-BRC", "RBI FEMA / DGFT", "Knock off inward remittance (IRM) within 9 months to keep IEC clean.", activeShp.status === "CLEARED"),
+    ],
+  ];
+  return maps[stageIdx] || maps[1];
+}
+
+function renderTrackerTheaterViewportHtml(activeShp, activeStage, stageIdx, insights, c, plGrossKg, blGrossKg, weightDeltaKg) {
+  const theaterMode = state.trackerTheaterMode === "container" ? "container" : "globe";
+  if (theaterMode === "globe") {
+    return `
+      <div id="tracker-globe-canvas" tabindex="0" role="region" aria-label="Interactive 3D orbital maritime fleet and corridor globe. Drag or use arrow keys to rotate." class="w-full h-full"></div>
+      <div class="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-1.5 max-w-[126px] sm:max-w-[58%]">
+        <span id="tracker-hud-stage" class="px-2.5 py-1 rounded-full bg-slate-950/90 border border-sky-400/40 text-[11px] font-mono font-semibold text-white truncate max-w-full">
+          ${activeStage.stageNum}. ${escapeHtml(FLEET_STAGE_SHORT[stageIdx])}
+        </span>
+        <span id="tracker-hud-ready" class="hidden sm:inline-flex px-2.5 py-1 rounded-full bg-slate-950/90 border ${
+          insights.readinessPct >= 85 ? "border-emerald-400/50 text-emerald-300" : "border-amber-400/50 text-amber-200"
+        } text-[11px] font-mono font-semibold">
+          ${insights.readinessPct}% Ready
+        </span>
+      </div>
+      <div class="absolute top-2.5 right-2.5 flex items-center gap-1">
+        <button type="button" data-globe-ctrl="toggle-pause" aria-pressed="false" aria-label="Pause or resume rotation" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2 rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Pause</button>
+        <button type="button" data-globe-ctrl="zoom-in" aria-label="Zoom in" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">+</button>
+        <button type="button" data-globe-ctrl="zoom-out" aria-label="Zoom out" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">&minus;</button>
+        <button type="button" data-globe-ctrl="reset" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2.5 rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Reset</button>
+      </div>
+      <div class="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div class="flex flex-wrap items-center gap-3 px-3 py-1.5 rounded-lg bg-slate-950/85 border border-white/10">
+          <span class="inline-flex items-center gap-1.5 text-emerald-300"><span class="w-2.5 h-0.5 rounded bg-emerald-400"></span>Factory Link</span>
+          <span class="inline-flex items-center gap-1.5 text-sky-200"><span class="w-2.5 h-0.5 rounded bg-sky-400"></span>Active Sea Lane</span>
+          <span class="inline-flex items-center gap-1.5 text-amber-200"><span class="w-2.5 h-0.5 rounded bg-amber-400"></span>Cape Reroute</span>
+        </div>
+        <span class="hidden sm:inline-block px-3 py-1.5 rounded-lg bg-slate-950/85 border border-white/10 text-slate-300 font-mono text-[10px]">
+          Click any stage below to fly camera &middot; Click any vessel or port pin
+        </span>
+      </div>`;
+  }
+  return `
+    <div id="tracker-container-canvas" tabindex="0" role="region" aria-label="Interactive 3D holographic CAD 40-foot ISO container twin with laser SOLAS VGM scanner. Drag or use arrow keys to orbit." class="w-full h-full"></div>
+    <div class="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-1.5 max-w-[126px] sm:max-w-[58%]">
+      <span id="tracker-hud-container" class="px-2.5 py-1 rounded-full bg-slate-950/90 border border-sky-400/40 text-[11px] font-mono font-semibold text-white truncate max-w-full">
+        ${escapeHtml(activeShp?.container_number || "MSKU 904821 4")}
+      </span>
+      <span id="tracker-hud-vgm" class="hidden sm:inline-flex px-2.5 py-1 rounded-full bg-slate-950/90 border ${
+        weightDeltaKg > 0.5 ? "border-red-400/60 text-red-200" : "border-emerald-400/60 text-emerald-200"
+      } text-[11px] font-mono font-semibold">
+        ${weightDeltaKg > 0.5 ? `SOLAS VGM Δ ${weightDeltaKg.toFixed(0)} kg` : "SOLAS VGM Verified"}
+      </span>
+    </div>
+    <div class="absolute top-2.5 right-2.5 flex items-center gap-1">
+      <button type="button" data-container-ctrl="toggle-pause" aria-pressed="false" aria-label="Pause or resume rotation" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2 rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Pause</button>
+      <button type="button" data-container-ctrl="zoom-in" aria-label="Zoom in" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">+</button>
+      <button type="button" data-container-ctrl="zoom-out" aria-label="Zoom out" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">&minus;</button>
+      <button type="button" data-container-ctrl="reset" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2.5 rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Reset</button>
+    </div>
+    <div class="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
+      <div role="group" aria-label="3D Container CAD inspection mode" class="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-950/90 border border-white/15">
+        ${[
+          ["xray", "Laser X-Ray"],
+          ["vgm", "VGM Thermal"],
+          ["solid", "RFID Seal"],
+        ]
+          .map(
+            ([modeKey, modeLbl]) => `
+          <button type="button" data-container-mode="${modeKey}" aria-pressed="${state.containerViewMode === modeKey}" class="three-mode-tab btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-md text-xs font-semibold">${modeLbl}</button>`
+          )
+          .join("")}
+      </div>
+      <div class="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950/85 border border-white/10 font-mono text-[11px]">
+        <span class="text-slate-300">PL: <strong id="tracker-hud-pl" class="text-white">${plGrossKg.toLocaleString("en-US")} kg</strong></span>
+        <span class="text-slate-500">|</span>
+        <span class="text-slate-300">B/L: <strong id="tracker-hud-bl" class="text-white">${blGrossKg.toLocaleString("en-US")} kg</strong></span>
+      </div>
+    </div>`;
+}
+
+function renderTrackerInspectorInnerHtml(activeStage, stageIdx, insights, activeShp, isLinkedSample, activeRole, activeCor, liveDem) {
+  const guidance = activeStage.roleGuidance[activeRole] || activeStage.roleGuidance.seller;
+  const activeTab = state.trackerInspectorTab || "steps";
+  const stepItems = isLinkedSample ? activeStage.subSteps : buildNonSampleStageSteps(stageIdx, activeShp, liveDem);
+  const stepsDone = stepItems.filter((s) => s.status === "PASS" || s.status === "DONE").length;
+  const stageAiPrompt = `I am the ${ROLE_LABELS[activeRole] || "Exporter"} on ${activeShp?.shipment_code || activeCor.origin} (${activeCor.origin} to ${activeCor.dest}) at Stage ${activeStage.stageNum}: ${activeStage.title}. What problems could hit next, how ready are we (${insights.readinessPct}%), and where can we save cost?`;
+
+  return `
+    <div class="p-5 sm:p-6 border-b border-hairline space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="space-y-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-brand-soft text-brand">
+              Stage ${activeStage.stageNum} of 7
+            </span>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+              insights.readinessPct >= 90 ? "bg-emerald-100 text-emerald-800" : insights.readinessPct >= 65 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"
+            }">
+              ${insights.readinessPct}% Ready
+            </span>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-50 text-emerald-800">
+              Save up to ${fmtMoneyWhole(insights.legSavingsTotal, "USD")}
+            </span>
+          </div>
+          <h2 class="font-display font-bold text-lg sm:text-xl text-ocean-navy">
+            ${escapeHtml(activeStage.title)}
+          </h2>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" data-theater-stage="${Math.max(0, stageIdx - 1)}" ${stageIdx === 0 ? "disabled" : ""} aria-label="Previous stage" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[38px] sm:min-h-[38px] px-2.5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">&larr;</button>
+          <button type="button" data-theater-stage="${Math.min(6, stageIdx + 1)}" ${stageIdx === 6 ? "disabled" : ""} aria-label="Next stage" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[38px] sm:min-h-[38px] px-2.5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">&rarr;</button>
+        </div>
+      </div>
+
+      <div class="space-y-1">
+        <div class="h-2 rounded-full bg-slate-100 overflow-hidden">
+          <div class="h-full rounded-full ${insights.readinessPct >= 90 ? "bg-emerald-600" : insights.readinessPct >= 65 ? "bg-brand" : "bg-amber-500"}" style="width: ${insights.readinessPct}%"></div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span>From ${escapeHtml(insights.factoryLoc)} &rarr; ${escapeHtml(activeCor.origin)} &rarr; ${escapeHtml(activeCor.dest)}</span>
+          <span>Next handoff: <strong class="text-ocean-navy">${escapeHtml(guidance.handoffTo)}</strong></span>
+        </div>
+      </div>
+    </div>
+
+    <div role="tablist" aria-label="Stage detail sections" class="border-b border-hairline bg-white px-4 tab-scroller">
+      ${[
+        ["steps", `Steps & Readiness (${stepsDone}/${stepItems.length})`],
+        ["risks", `Problems Ahead (${insights.risks.length})`],
+        ["savings", `Where to Save Cost`],
+        ["regulations", `Regulations & ${ROLE_LABELS[activeRole]?.split(" ")[0] || "Role"}`],
+      ]
+        .map(
+          ([key, lbl]) => `
+        <button type="button" role="tab" id="tab-leg-${key}" aria-controls="tabpanel-leg" aria-selected="${activeTab === key}" tabindex="${activeTab === key ? "0" : "-1"}" data-inspector-tab="${key}" class="tab-item">${escapeHtml(lbl)}</button>`
+        )
+        .join("")}
+    </div>
+
+    <div id="tabpanel-leg" role="tabpanel" aria-labelledby="tab-leg-${escapeHtml(activeTab)}" class="p-5 sm:p-6">
+      ${
+        activeTab === "risks"
+          ? `<div class="space-y-3">
+              ${insights.risks
+                .map((r) => {
+                  const sevCls =
+                    r.sev === "CRITICAL" ? "bg-red-100 text-red-800" : r.sev === "HIGH" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700";
+                  let btnHtml = "";
+                  if (r.actionType === "fix") {
+                    btnHtml = `<button type="button" data-fix-inline="${escapeHtml(r.actionVal)}" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">${escapeHtml(r.actionLabel)}</button>`;
+                  } else if (r.actionType === "theater-container") {
+                    btnHtml = `<button type="button" data-theater-mode="container" data-container-preset="${escapeHtml(r.actionVal || "vgm")}" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold">${escapeHtml(r.actionLabel)}</button>`;
+                  } else if (r.actionType === "route") {
+                    btnHtml = `<a href="${escapeHtml(r.actionVal)}" data-nav="${escapeHtml(r.actionVal)}" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold inline-flex items-center">${escapeHtml(r.actionLabel)}</a>`;
+                  } else if (r.actionType === "wb-tab") {
+                    btnHtml = `<button type="button" data-jump-wb-tab="${escapeHtml(r.actionVal)}" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">${escapeHtml(r.actionLabel)}</button>`;
+                  } else if (r.actionType === "pdf") {
+                    btnHtml = `<button type="button" data-download-pdf class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">${escapeHtml(r.actionLabel)}</button>`;
+                  } else {
+                    btnHtml = `<button type="button" data-ask-ai="${escapeHtml(r.actionVal)}" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-ocean-navy hover:text-white text-ocean-navy text-xs font-semibold">${escapeHtml(r.actionLabel)}</button>`;
+                  }
+                  return `
+                    <article class="p-4 rounded-xl border ${r.sev === "CRITICAL" ? "border-red-200 bg-red-50/40" : "border-hairline bg-mist/60"} flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div class="space-y-1 min-w-0">
+                        <div class="flex items-center gap-2">
+                          <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold ${sevCls}">${escapeHtml(r.sev)}</span>
+                          <h3 class="font-display font-bold text-sm text-ocean-navy">${escapeHtml(r.title)}</h3>
+                        </div>
+                        <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(r.detail)}</p>
+                      </div>
+                      ${btnHtml}
+                    </article>`;
+                })
+                .join("")}
+              <div class="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950">
+                <strong>${escapeHtml(ROLE_LABELS[activeRole] || "Exporter")} Watchout:</strong> ${escapeHtml(guidance.complianceTrap)}
+              </div>
+            </div>`
+          : activeTab === "savings"
+          ? `<div class="space-y-3">
+              ${insights.savings
+                .map(
+                  (sv) => `
+                <div class="p-4 rounded-xl border border-emerald-200/80 bg-emerald-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div class="space-y-1 min-w-0">
+                    <h3 class="font-display font-bold text-sm text-ocean-navy">${escapeHtml(sv.title)}</h3>
+                    <p class="text-xs text-slate-600">${escapeHtml(sv.note)}</p>
+                  </div>
+                  <div class="text-left sm:text-right shrink-0">
+                    <span class="font-mono font-bold text-base text-emerald-800 tabular-nums block">${fmtMoneyWhole(sv.amountUsd, "USD")}</span>
+                    <span class="font-mono text-[11px] text-emerald-700 tabular-nums">~${fmtInr(sv.amountUsd * FX_INR_PER_USD)}</span>
+                  </div>
+                </div>`
+                )
+                .join("")}
+              <div class="pt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span class="text-slate-600">Want to compare FOB vs. CIF freight or 8-digit HS tariffs?</span>
+                <a href="/savings" data-nav="/savings" class="font-semibold text-brand hover:underline">Open Full Cost &amp; Insurance Explorer &rarr;</a>
+              </div>
+            </div>`
+          : activeTab === "regulations"
+          ? `<div class="space-y-4 text-xs">
+              <div class="p-4 rounded-xl bg-brand-soft/60 border border-brand-border space-y-1.5">
+                <span class="font-display font-bold text-sm text-ocean-navy block">${escapeHtml(ROLE_LABELS[activeRole] || "Exporter")} — Required Action Here</span>
+                <p class="text-slate-700 leading-relaxed">${escapeHtml(guidance.ownerTask)}</p>
+              </div>
+              <div class="space-y-2">
+                <span class="font-semibold text-ocean-navy block">Governing Statutes &amp; Rules Enforced</span>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  ${activeStage.regulations
+                    .map(
+                      (reg) => `
+                    <div class="p-3 rounded-lg bg-mist border border-hairline">
+                      <span class="font-mono font-bold text-ocean-navy block">${escapeHtml(reg.code)}</span>
+                      <span class="text-slate-600">${escapeHtml(reg.label)}</span>
+                    </div>`
+                    )
+                    .join("")}
+                </div>
+              </div>
+            </div>`
+          : `<ul class="space-y-2">
+              ${stepItems
+                .map((sub) => {
+                  if (sub.kind === "rule") {
+                    const pillCls =
+                      sub.status === "PASS"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : sub.status === "BLOCKER"
+                        ? "bg-red-100 text-red-800"
+                        : "bg-slate-100 text-slate-600";
+                    return `
+                      <li class="p-3 rounded-xl bg-white border ${sub.status === "BLOCKER" ? "border-red-200 bg-red-50/30" : "border-hairline"} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                        <div class="min-w-0 space-y-0.5">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold ${pillCls}">${escapeHtml(sub.status)}</span>
+                            <span class="font-semibold text-ocean-navy">${escapeHtml(sub.label)}</span>
+                          </div>
+                          <p class="text-slate-600">${escapeHtml(sub.detail)}</p>
+                        </div>
+                        ${
+                          sub.fixId && isLinkedSample
+                            ? `<button type="button" data-fix-inline="${escapeHtml(sub.fixId)}" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Fix Inline</button>`
+                            : `<span class="font-mono text-[11px] text-slate-500 shrink-0">${escapeHtml(sub.regulation)}</span>`
+                        }
+                      </li>`;
+                  }
+                  if (sub.kind === "live_op") {
+                    return `
+                      <li class="p-3 rounded-xl bg-white border border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                        <div class="min-w-0 space-y-0.5">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold ${sub.done ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}">${sub.done ? "CHECKED" : "ACTION"}</span>
+                            <span class="font-semibold text-ocean-navy">${escapeHtml(sub.label)}</span>
+                          </div>
+                          <p class="text-slate-600">${escapeHtml(sub.detail)}</p>
+                        </div>
+                        <a href="/ports" data-nav="/ports" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3 rounded-lg border border-hairline bg-mist hover:border-brand text-ocean-navy text-xs font-semibold inline-flex items-center">Run Live Check</a>
+                      </li>`;
+                  }
+                  return `
+                    <li class="p-3 rounded-xl bg-white border border-hairline text-xs">
+                      <label class="flex items-start gap-3 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          data-manual-step="${escapeHtml(sub.id)}"
+                          data-manual-default="${sub.defaultChecked ? "1" : "0"}"
+                          ${sub.done ? "checked" : ""}
+                          class="mt-0.5 w-4 h-4 accent-blue-600 shrink-0"
+                        />
+                        <div class="min-w-0 flex-1 space-y-0.5">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span class="font-semibold ${sub.done ? "text-slate-400 line-through" : "text-ocean-navy"}">${escapeHtml(sub.label)}</span>
+                            <span class="font-mono text-[10px] text-slate-500">${escapeHtml(sub.regulation)}</span>
+                          </div>
+                          <p class="text-slate-600">${escapeHtml(sub.detail)}</p>
+                        </div>
+                      </label>
+                    </li>`;
+                })
+                .join("")}
+            </ul>`
+      }
+
+      <div class="mt-5 pt-4 border-t border-hairline flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" data-stage-primary-cta="${stageIdx}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+            ${escapeHtml(activeStage.ctaLabel)}
+          </button>
+          <button type="button" data-ask-ai="${escapeHtml(stageAiPrompt)}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-ocean-navy hover:text-white text-ocean-navy text-xs font-semibold">
+            Ask AI About This Leg
+          </button>
+        </div>
+        ${
+          activeStage.documents?.[0] && isLinkedSample
+            ? `<button type="button" data-open-stage-pdf="${escapeHtml(activeStage.documents[0].pdfKey)}" class="min-h-[44px] sm:min-h-[38px] px-2 text-xs font-semibold text-brand hover:underline">View ${escapeHtml(activeStage.documents[0].label)}</button>`
+            : ""
+        }
+      </div>
+    </div>`;
+}
+
+function renderTrackerSummaryInnerHtml(activeShp, isLinkedSample, report, eff, c, plGrossKg, weightDeltaKg, rfidSealed, docsClean) {
+  const etd = String(activeShp?.etd_date || c.blShipDate || "");
+  const eta = String(activeShp?.eta_date || "2027-01-03");
+  const curStage = Number(activeShp?.current_stage_idx ?? 0);
+  return `
+    <div class="flex items-start justify-between gap-2 pb-3 border-b border-hairline">
+      <div class="min-w-0">
+        <span class="text-[11px] font-medium text-slate-500 block">Selected Fleet Cargo</span>
+        <h2 class="font-display font-bold text-base text-ocean-navy truncate">${escapeHtml(activeShp?.cargo_title || c.cargoType)}</h2>
+        <p class="text-xs text-slate-600 truncate mt-0.5">${escapeHtml(activeShp?.counterparty || c.applicantShort)}</p>
+      </div>
+      <span class="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold shrink-0 ${
+        docsClean ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"
+      }">
+        ${isLinkedSample ? `${report.rules_passed}/${report.rules_checked}` : `${Math.max(0, Math.min(100, Number(activeShp?.readiness_pct || 80)))}%`}
+      </span>
+    </div>
+
+    <dl class="grid grid-cols-2 gap-2.5 text-xs">
+      <div class="p-2.5 rounded-lg bg-mist border border-hairline">
+        <dt class="text-[10px] text-slate-500">Container / Vessel</dt>
+        <dd class="font-mono font-semibold text-ocean-navy truncate mt-0.5">${escapeHtml(activeShp?.container_number || "MSKU 904821 4")}</dd>
+      </div>
+      <div class="p-2.5 rounded-lg bg-mist border border-hairline">
+        <dt class="text-[10px] text-slate-500">ETD &rarr; ETA</dt>
+        <dd class="font-mono font-semibold text-ocean-navy tabular-nums mt-0.5">${escapeHtml(etd.length >= 10 ? etd.slice(5) : etd)} &rarr; ${escapeHtml(eta.length >= 10 ? eta.slice(5) : eta)}</dd>
+      </div>
+      <div class="p-2.5 rounded-lg bg-mist border border-hairline">
+        <dt class="text-[10px] text-slate-500">SOLAS VGM Weight</dt>
+        <dd class="font-mono font-semibold tabular-nums mt-0.5 ${weightDeltaKg > 0.5 ? "text-red-700" : "text-emerald-700"}">
+          ${weightDeltaKg > 0.5 ? `Δ ${weightDeltaKg.toFixed(0)} kg Hold` : `${plGrossKg.toLocaleString("en-US")} kg OK`}
+        </dd>
+      </div>
+      <div class="p-2.5 rounded-lg bg-mist border border-hairline">
+        <dt class="text-[10px] text-slate-500">RFID Bottle Seal</dt>
+        <dd class="font-mono font-semibold mt-0.5 ${rfidSealed ? "text-emerald-700" : "text-amber-700"}">
+          ${rfidSealed ? "LOCKED" : "PENDING"}
+        </dd>
+      </div>
+    </dl>
+
+    <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs">
+      <span class="font-medium text-emerald-950">Savings Identified</span>
+      <span class="font-mono font-bold text-sm text-emerald-800 tabular-nums">${fmtMoneyWhole(activeShp?.savings_usd || eff.totalExposure, "USD")}</span>
+    </div>
+
+    <div class="space-y-2 pt-1">
+      ${
+        isLinkedSample
+          ? `<button type="button" data-quick-scenario="${docsClean ? "trapped" : "clean"}" class="btn-tactile w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold">
+              ${docsClean ? "Switch Back to 4-Issue Sample" : "Simulate Cleared Compliance (0 Issues)"}
+            </button>`
+          : curStage < 6
+          ? `<button type="button" id="tracker-advance-stage" class="btn-tactile w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold">
+              Advance Shipment to Stage ${curStage + 2} &rarr;
+            </button>`
+          : ""
+      }
+      <div class="grid grid-cols-2 gap-2">
+        <a href="/workbench" data-nav="/workbench" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold inline-flex items-center justify-center">
+          Audit Docs
+        </a>
+        <button type="button" data-open-copilot class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-mist hover:border-brand text-ocean-navy text-xs font-semibold">
+          Ask AI / Upload
+        </button>
+      </div>
+    </div>`;
+}
 
 function viewTracker() {
   const report = state.report;
   const eff = getEffectiveMetrics();
   if (!report || !eff) {
-    return `<div class="max-w-5xl mx-auto px-4 py-12"><div class="card-surface p-8 text-center space-y-3"><p class="text-sm text-slate-600">Loading active shipment tracker…</p><progress class="pipeline-progress" aria-label="Loading shipment"></progress></div></div>`;
+    return `<div class="max-w-5xl mx-auto px-4 py-12"><div class="card-surface p-8 text-center space-y-3"><p class="text-sm text-slate-600">Loading Fleet Command &amp; 3D Telemetry…</p><progress class="pipeline-progress" aria-label="Loading fleet"></progress></div></div>`;
   }
 
   const c = deriveCorridor(report);
   const stages = buildLifecycleStages(report, eff, c);
   const liveDem = computeClientDemurrage(state.routeIntelForm);
-  const docsClean = eff.status === "CLEAR";
   const activeRole = VALID_ROLES.has(state.role) ? state.role : "seller";
-  const allExpanded = stages.every((_, i) => state.expandedStages.has(i));
-  const evals = report.rule_evaluations || [];
-  const plGrossKg = Number(report.extracted_bundle?.packing_list?.gross_weight_kg ?? c.grossWeightKg ?? 4820);
-  const blGrossKg = Number(report.extracted_bundle?.bill_of_lading?.gross_weight_kg ?? plGrossKg);
-  const hasWeightBlocker = eff.active.some((d) => d.id === "UCP-006A" || d.id === "UCP-006C");
-  const weightDeltaKg = hasWeightBlocker ? Math.abs(plGrossKg - blGrossKg) : 0;
-  const rfidSealed = isManualStepDone(c.lcNumber, "s2_eseal", false);
-  const regGroups = [
-    ["ICC UCP 600 & ISBP 821", evals.filter((e) => e.category === "UCP 600" || e.category === "ISBP 821" || e.category === "Completeness")],
-    ["Incoterms 2020", evals.filter((e) => e.category === "Incoterms 2020")],
-    ["CBIC ICEGATE / DGFT", evals.filter((e) => e.category === "ICEGATE / DGFT")],
-  ];
+  const allFleet = getCombinedFleetShipments();
+  const kpis = computeFleetKpis(allFleet);
+  const activeShp = getActiveFleetShipment();
+  const isLinkedSample = !activeShp || activeShp.is_linked_sample;
+  const filteredFleet = getFilteredFleetList();
+
+  const stageIdx = Math.max(0, Math.min(6, Number(state.trackerStage ?? 1)));
+  const activeStage = stages[stageIdx] || stages[1];
+  const insights = buildStageDeepInsights(activeStage, activeShp, eff, c, liveDem);
+  const theaterMode = state.trackerTheaterMode === "container" ? "container" : "globe";
+
+  const plGrossKg = Number(activeShp?.pl_gross_kg ?? report.extracted_bundle?.packing_list?.gross_weight_kg ?? c.grossWeightKg ?? 4820);
+  const blGrossKg = Number(activeShp?.bl_gross_kg ?? report.extracted_bundle?.bill_of_lading?.gross_weight_kg ?? plGrossKg);
+  const weightDeltaKg = Math.abs(plGrossKg - blGrossKg);
+  const docsClean = isLinkedSample ? eff.status === "CLEAR" : activeShp?.status === "CLEARED" || weightDeltaKg <= 0.5;
+  const sealKey = isLinkedSample ? c.lcNumber : activeShp.lc_number || activeShp.shipment_code;
+  const rfidSealed = isManualStepDone(sealKey, "s2_eseal", !isLinkedSample && Number(activeShp?.current_stage_idx ?? 0) >= 2);
+
+  const roleFleetHeading = {
+    seller: "Outbound Export Fleet & Journey Command",
+    buyer: "Inbound Purchase Orders & Supplier Fleet",
+    cha: "Indian Customs (ICEGATE) Filing Queue",
+    forwarder: "Active Vessel & Container Operations",
+    banker: "Documentary LC & Presentation Queue",
+  }[activeRole] || "Global Maritime Fleet Command";
+
+  const activeCor = resolveActiveCorridor(
+    activeShp?.origin_port || c.originRaw,
+    activeShp?.dest_port || c.destRaw
+  );
 
   return `
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
-      <!-- Shipment Command Header -->
-      <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div class="space-y-1.5">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${docsClean ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}">
-              ${docsClean ? "All 22 Compliance Checks Cleared" : `${eff.active.length} Compliance Blocker(s) Active`}
-            </span>
-            <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-brand-soft text-brand">
-              Viewing as ${escapeHtml(ROLE_LABELS[activeRole] || "Exporter (Seller)")}
-            </span>
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+      <!-- 1. Slim Fleet Header + 4-Metric Monthly Strip (Zero Clutter) -->
+      <section class="space-y-4">
+        <div class="flex flex-col md:flex-row md:items-end justify-between gap-3">
+          <div>
+            <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">
+              ${escapeHtml(roleFleetHeading)}
+            </h1>
+            <p class="text-xs sm:text-sm text-slate-600 mt-0.5">
+              Click any shipment in your monthly fleet to focus its 3D corridor, CAD container twin, and stage-by-stage readiness.
+            </p>
           </div>
-          <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">
-            ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)} — 7-Stage Factory-to-Bank Tracker
-          </h1>
-          <p class="text-sm text-slate-600">
-            ${escapeHtml(c.beneficiaryShort)} to ${escapeHtml(c.applicantShort)} &middot; LC <span class="font-mono text-ocean-navy">${escapeHtml(c.lcNumber)}</span> &middot; <span class="font-mono tabular-nums text-ocean-navy">${fmtMoney(c.amount, c.currency)}</span>
-          </p>
-        </div>
-
-        <div class="no-print flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
-          <button type="button" data-quick-scenario="${docsClean ? "trapped" : "clean"}" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold whitespace-nowrap">
-            ${docsClean ? "Load 4-Issue Sample" : "Preview Cleared Shipment"}
-          </button>
-          <button type="button" data-download-pdf ${state.pdfExportBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold whitespace-nowrap">
-            ${state.pdfExportBusy ? "Generating PDF…" : "Download PDF Report"}
-          </button>
-        </div>
-      </div>
-
-      <!-- 5-ICP Stakeholder Switcher + Compact 7-Stage Jump Strip -->
-      <section class="card-surface p-4 sm:p-5 space-y-4">
-        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div role="group" aria-label="Switch trade stakeholder perspective" class="flex flex-wrap items-center gap-1.5 bg-mist p-1 rounded-lg border border-hairline">
-            ${Object.entries(ROLE_LABELS)
-              .map(
-                ([roleKey, label]) => `
-              <button type="button" data-set-role="${roleKey}" aria-pressed="${activeRole === roleKey}" class="role-pill btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-md text-xs font-semibold">
-                ${escapeHtml(label)}
-              </button>`
-              )
-              .join("")}
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <button type="button" id="tracker-toggle-all" aria-expanded="${allExpanded}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">
-              ${allExpanded ? "Collapse All Stages" : "Expand All 7 Stages"}
+          <div class="no-print flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" data-open-add-shipment class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold whitespace-nowrap">
+              + Add Shipment
+            </button>
+            <button type="button" data-download-pdf ${state.pdfExportBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold whitespace-nowrap">
+              ${state.pdfExportBusy ? "Generating PDF…" : "PDF Dossier"}
             </button>
           </div>
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+        <!-- 4 Crisp Monthly Fleet KPIs -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="card-surface px-4 py-3.5">
+            <span class="text-[11px] font-medium text-slate-500 block">Active Monthly Fleet</span>
+            <div class="flex items-baseline gap-2 mt-0.5">
+              <span id="kpi-fleet-total" class="font-display font-bold text-2xl text-ocean-navy tabular-nums">${kpis.total}</span>
+              <span class="text-xs text-slate-500">containers</span>
+            </div>
+          </div>
+          <div class="card-surface px-4 py-3.5">
+            <span class="text-[11px] font-medium text-slate-500 block">Total Cargo Value</span>
+            <div class="flex items-baseline gap-2 mt-0.5">
+              <span id="kpi-fleet-value" class="font-display font-bold text-2xl text-ocean-navy tabular-nums">${fmtMoneyWhole(kpis.totalValue, "USD")}</span>
+            </div>
+          </div>
+          <div id="kpi-fleet-action-card" class="card-surface px-4 py-3.5 ${kpis.actionCount > 0 ? "border-red-200 bg-red-50/30" : "border-emerald-200 bg-emerald-50/30"}">
+            <span id="kpi-fleet-action-lbl" class="text-[11px] font-medium ${kpis.actionCount > 0 ? "text-red-700" : "text-emerald-700"} block">Action Needed</span>
+            <div class="flex items-baseline gap-2 mt-0.5">
+              <span id="kpi-fleet-action" class="font-display font-bold text-2xl tabular-nums ${kpis.actionCount > 0 ? "text-red-700" : "text-emerald-700"}">${kpis.actionCount}</span>
+              <span id="kpi-fleet-ready" class="text-xs text-slate-600">avg ${kpis.avgReady}% ready</span>
+            </div>
+          </div>
+          <div class="card-surface px-4 py-3.5 border-emerald-200 bg-emerald-50/30">
+            <span class="text-[11px] font-medium text-emerald-800 block">Monthly Savings Found</span>
+            <div class="flex items-baseline gap-2 mt-0.5">
+              <span id="kpi-fleet-savings" class="font-display font-bold text-2xl text-emerald-800 tabular-nums">${fmtMoneyWhole(kpis.totalSavings, "USD")}</span>
+              <span class="text-xs text-emerald-700 hidden sm:inline">RoDTEP + fees</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Compact Multi-Shipment Fleet Selector Bar (Horizontal Snap Rail for 5..25+ Monthly Cargoes) -->
+        <div class="card-surface p-3.5 sm:p-4 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div role="group" aria-label="Filter fleet shipments" class="flex flex-wrap items-center gap-1.5">
+              ${[
+                ["ALL", `All (${allFleet.length})`],
+                ["ACTION_REQUIRED", `Action Needed (${kpis.actionCount})`],
+                ["FACTORY", "Factory & Origin"],
+                ["IN_TRANSIT", `At Sea (${kpis.transitCount})`],
+                ["CLEARED", `Cleared (${kpis.clearedCount})`],
+              ]
+                .map(
+                  ([key, lbl]) => `
+                <button type="button" data-fleet-filter="${key}" aria-pressed="${state.fleet.filter === key}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-xs font-semibold border transition-colors ${
+                  state.fleet.filter === key
+                    ? "bg-ocean-navy border-ocean-navy text-white"
+                    : "bg-mist border-hairline text-slate-700 hover:border-brand"
+                }">${escapeHtml(lbl)}</button>`
+                )
+                .join("")}
+            </div>
+            <div class="flex items-center gap-2">
+              <label for="fleet-search-input" class="sr-only">Search fleet shipments</label>
+              <input
+                id="fleet-search-input"
+                type="search"
+                value="${escapeHtml(state.fleet.search || "")}"
+                placeholder="Filter by cargo, buyer, port, or container…"
+                class="w-full sm:w-64 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg bg-mist border border-hairline text-base sm:text-xs text-slate-900 placeholder:text-slate-500"
+              />
+            </div>
+          </div>
+
+          <div id="fleet-cards-grid" class="flex overflow-x-auto gap-2.5 pb-1 snap-x snap-mandatory">
+            ${renderFleetCardsHtml(filteredFleet, activeShp)}
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. FULL-WIDTH CINEMA-GRADE SCI-FI 3D COMMAND THEATER -->
+      <section id="tracker-command-theater" class="command-theater-shell text-white p-3.5 sm:p-5 space-y-3.5">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+            <span id="tracker-header-code" class="px-2.5 py-1 rounded-md bg-sky-500/15 border border-sky-400/35 font-mono text-xs font-bold text-sky-300 shrink-0">
+              ${escapeHtml(activeShp?.shipment_code || c.lcNumber)}
+            </span>
+            <div class="min-w-0">
+              <h2 id="tracker-header-route" class="font-display font-bold text-sm sm:text-base text-white truncate">
+                ${escapeHtml(activeShp?.factory_location || "Chakan MIDC, Pune")} &rarr; ${escapeHtml(activeCor.origin)} &rarr; ${escapeHtml(activeCor.dest)}
+              </h2>
+              <p id="tracker-header-meta" class="text-[11px] text-slate-300 font-mono truncate">
+                ${escapeHtml(activeShp?.container_number || "MSKU 904821 4")} &middot; ${escapeHtml(activeShp?.vessel_name || c.carrier)} &middot; ${fmtMoneyWhole(activeShp?.value_usd || c.amount, "USD")} (${escapeHtml(activeShp?.incoterm || c.incotermCode)})
+              </p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <div role="group" aria-label="Switch 3D Command Theater mode" class="inline-flex items-center p-1 rounded-lg bg-slate-950/90 border border-white/15">
+              <button type="button" data-theater-mode="globe" aria-pressed="${theaterMode === "globe"}" class="three-mode-tab btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-md text-xs font-semibold">
+                3D Orbital Fleet &amp; Route
+              </button>
+              <button type="button" data-theater-mode="container" aria-pressed="${theaterMode === "container"}" class="three-mode-tab btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-md text-xs font-semibold">
+                3D Container CAD Twin
+              </button>
+            </div>
+
+            <button type="button" id="tracker-fleet-overlay-btn" data-toggle-fleet-overlay aria-pressed="${state.globeShowFleet}" class="${theaterMode !== "globe" ? "hidden " : ""}btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg border text-xs font-semibold ${
+              state.globeShowFleet
+                ? "bg-sky-500/20 border-sky-400/50 text-sky-200"
+                : "bg-white/5 border-white/15 text-slate-300 hover:border-white/35"
+            }">All Fleet (${allFleet.length})</button>
+            <button type="button" data-toggle-fullscreen="#tracker-command-theater" aria-pressed="false" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-brand border border-white/20 text-white text-xs font-semibold">
+              Fullscreen
+            </button>
+          </div>
+        </div>
+
+        <!-- Grand Widescreen 3D Stage (Swapped In-Place without ejecting Fullscreen) -->
+        <div id="tracker-theater-viewport" class="three-stage-viewport h-[360px] sm:h-[450px] lg:h-[490px] w-full">
+          ${renderTrackerTheaterViewportHtml(activeShp, activeStage, stageIdx, insights, c, plGrossKg, blGrossKg, weightDeltaKg)}
+        </div>
+
+        <!-- Docked Clickable 7-Stage Factory-to-Bank Corridor Rail -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2" role="group" aria-label="Select shipment journey leg to inspect">
           ${stages
             .map((st, idx) => {
-              const isOpen = state.expandedStages.has(idx);
+              const isSelected = idx === stageIdx;
               const dotCls =
-                st.state === "done"
-                  ? "bg-emerald-600"
-                  : st.state === "hold"
-                  ? "bg-red-600"
-                  : st.state === "active"
-                  ? "bg-brand"
-                  : st.state === "warn"
-                  ? "bg-amber-500"
-                  : "bg-slate-300";
+                st.state === "done" || (!isLinkedSample && idx < Number(activeShp?.current_stage_idx ?? 1))
+                  ? "bg-emerald-400"
+                  : st.state === "hold" && isLinkedSample
+                  ? "bg-red-500"
+                  : idx === Number(activeShp?.current_stage_idx ?? 1)
+                  ? "bg-sky-400"
+                  : "bg-slate-500";
               return `
-                <button type="button" data-jump-stage-card="${idx}" class="btn-tactile text-left p-2.5 rounded-lg border transition-colors ${
-                  isOpen ? "border-brand bg-brand-soft/60" : "border-hairline bg-white hover:border-slate-300"
-                }">
-                  <div class="flex items-center justify-between gap-1 mb-1">
+                <button
+                  type="button"
+                  data-theater-stage="${idx}"
+                  aria-pressed="${isSelected}"
+                  class="theater-stage-btn btn-tactile text-left px-3 py-2.5 rounded-xl min-h-[56px]"
+                >
+                  <div class="flex items-center justify-between gap-1">
+                    <span class="font-mono text-[10px] text-sky-300/90">${idx + 1}</span>
                     <span class="w-2 h-2 rounded-full ${dotCls}"></span>
-                    <span class="text-[10px] font-mono text-slate-500 tabular-nums">${st.opsDone}/${st.totalSteps}</span>
                   </div>
-                  <p class="font-display font-semibold text-xs text-ocean-navy truncate">${st.stageNum}. ${escapeHtml(st.short)}</p>
-                  <p class="text-[10px] truncate mt-0.5 ${
-                    st.state === "done" ? "text-emerald-700" : st.state === "hold" ? "text-red-700" : st.state === "warn" ? "text-amber-700" : "text-slate-500"
-                  }">${escapeHtml(st.badge)}</p>
+                  <span class="block font-display font-semibold text-xs truncate mt-1">${escapeHtml(FLEET_STAGE_SHORT[idx])}</span>
                 </button>`;
             })
             .join("")}
         </div>
       </section>
 
-      <!-- Stitch 2-Column Command Layout: 8-Col Expandable 7-Stage Lifecycle + 4-Col Right Command Rail -->
+      <!-- 3. CLEAN MASTER–DETAIL FOCUSED LEG INSPECTOR (Updated In-Place with Zero WebGL Teardown!) -->
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <!-- Left Main Column: 7 Individually Expandable Native <details> Stage Cards -->
-        <section class="lg:col-span-8 space-y-3" aria-label="Expandable 7-stage shipment lifecycle">
-          <div class="flex flex-wrap items-center justify-between gap-2 px-1">
-            <h2 class="font-display font-bold text-base text-ocean-navy">
-              Click any stage to expand sub-steps, role actions &amp; regulations
-            </h2>
-            <span class="text-xs font-mono text-slate-500 tabular-nums">Presentation Cutoff: ${escapeHtml(report.presentation_deadline || "—")}</span>
-          </div>
-
-          ${stages
-            .map((st, idx) => {
-              const isOpen = state.expandedStages.has(idx);
-              const guidance = st.roleGuidance[activeRole] || st.roleGuidance.seller;
-              const dotCls =
-                st.state === "done"
-                  ? "bg-emerald-600"
-                  : st.state === "hold"
-                  ? "bg-red-600"
-                  : st.state === "active"
-                  ? "bg-brand"
-                  : st.state === "warn"
-                  ? "bg-amber-500"
-                  : "bg-slate-300";
-              const badgeCls =
-                st.state === "done"
-                  ? "bg-emerald-100 text-emerald-800"
-                  : st.state === "hold"
-                  ? "bg-red-100 text-red-800"
-                  : st.state === "warn"
-                  ? "bg-amber-100 text-amber-800"
-                  : st.state === "active"
-                  ? "bg-brand-soft text-brand"
-                  : "bg-slate-100 text-slate-600";
-              const pct = st.totalSteps > 0 ? Math.round((st.opsDone / st.totalSteps) * 100) : 0;
-              const stageAiPrompt = `I am the ${ROLE_LABELS[activeRole] || "Exporter"} at Stage ${st.stageNum} (${st.title}) on LC ${c.lcNumber} (${c.originShort} to ${c.destShort}). Walk me through the exact compliance steps, documents, and risks here.`;
-
-              return `
-                <details id="stage-card-${idx}" data-stage-details="${idx}" class="stage-accordion-card" ${isOpen ? "open" : ""}>
-                  <summary class="stage-accordion-summary">
-                    <div class="flex items-center gap-3 min-w-0">
-                      <svg class="stage-chevron" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" />
-                      </svg>
-                      <span class="w-2.5 h-2.5 rounded-full ${dotCls} shrink-0" aria-hidden="true"></span>
-                      <div class="min-w-0">
-                        <span class="font-display font-bold text-sm sm:text-base text-ocean-navy block truncate">
-                          Stage ${st.stageNum}: ${escapeHtml(st.title)}
-                        </span>
-                        <span class="text-xs text-slate-500 block truncate mt-0.5">${escapeHtml(st.subtitle)}</span>
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-2 shrink-0">
-                      <span class="hidden sm:inline-block font-mono text-[11px] text-slate-500 tabular-nums">${st.opsDone}/${st.totalSteps} ready (${pct}%)</span>
-                      <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${badgeCls}">${escapeHtml(st.badge)}</span>
-                    </div>
-                  </summary>
-
-                  <div class="px-5 pb-5 pt-2 border-t border-hairline bg-mist/40 space-y-4">
-                    <!-- 1. Operational & Deterministic Compliance Sub-Steps -->
-                    <div class="space-y-2">
-                      <div class="flex items-center justify-between gap-2">
-                        <h3 class="font-display font-bold text-xs text-ocean-navy">Steps &amp; Compliance Checks in Stage ${st.stageNum}</h3>
-                        <span class="font-mono text-[11px] text-slate-500 tabular-nums">${st.passedRules.length}/${Math.max(1, st.checkedRules.length)} deterministic rules passed</span>
-                      </div>
-                      <ul class="space-y-2">
-                        ${st.subSteps
-                          .map((sub) => {
-                            if (sub.kind === "rule") {
-                              const pillCls =
-                                sub.status === "PASS"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : sub.status === "BLOCKER"
-                                  ? "bg-red-100 text-red-800"
-                                  : "bg-slate-100 text-slate-600";
-                              return `
-                                <li class="p-3 rounded-lg bg-white border ${sub.status === "BLOCKER" ? "border-red-200" : "border-hairline"} flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 text-xs">
-                                  <div class="space-y-1 min-w-0">
-                                    <div class="flex flex-wrap items-center gap-2">
-                                      <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold ${pillCls}">${escapeHtml(sub.status)}</span>
-                                      <span class="font-semibold text-ocean-navy">${escapeHtml(sub.label)}</span>
-                                      <span class="font-mono text-[10px] text-slate-500">${escapeHtml(sub.regulation)}</span>
-                                    </div>
-                                    <p class="text-slate-600 leading-relaxed">${escapeHtml(sub.detail)}</p>
-                                  </div>
-                                  ${
-                                    sub.fixId
-                                      ? `<button type="button" data-fix-inline="${escapeHtml(sub.fixId)}" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Fix Inline</button>`
-                                      : `<span class="text-[11px] font-medium text-emerald-700 shrink-0">${sub.status === "PASS" ? "Verified" : "N/A"}</span>`
-                                  }
-                                </li>`;
-                            }
-                            if (sub.kind === "live_op") {
-                              return `
-                                <li class="p-3 rounded-lg bg-white border border-hairline flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 text-xs">
-                                  <div class="space-y-1 min-w-0">
-                                    <div class="flex flex-wrap items-center gap-2">
-                                      <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold ${sub.done ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}">${sub.done ? "CHECKED" : "ACTION"}</span>
-                                      <span class="font-semibold text-ocean-navy">${escapeHtml(sub.label)}</span>
-                                      <span class="font-mono text-[10px] text-slate-500">${escapeHtml(sub.regulation)}</span>
-                                    </div>
-                                    <p class="text-slate-600 leading-relaxed">${escapeHtml(sub.detail)}</p>
-                                  </div>
-                                  <a href="/ports" data-nav="/ports" class="btn-tactile shrink-0 min-h-[44px] sm:min-h-[38px] px-3 rounded-lg border border-hairline bg-mist hover:border-brand text-ocean-navy text-xs font-semibold inline-flex items-center">Run Live Check</a>
-                                </li>`;
-                            }
-                            return `
-                              <li class="p-3 rounded-lg bg-white border border-hairline text-xs">
-                                <label class="flex items-start gap-3 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    data-manual-step="${escapeHtml(sub.id)}"
-                                    data-manual-default="${sub.defaultChecked ? "1" : "0"}"
-                                    ${sub.done ? "checked" : ""}
-                                    class="mt-0.5 w-4 h-4 accent-blue-600 shrink-0"
-                                  />
-                                  <div class="space-y-1 min-w-0 flex-1">
-                                    <div class="flex flex-wrap items-center gap-2">
-                                      <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold ${sub.done ? "bg-emerald-100 text-emerald-800" : "bg-brand-soft text-brand"}">${sub.done ? "DONE" : "STEP"}</span>
-                                      <span class="font-semibold ${sub.done ? "text-slate-500 line-through" : "text-ocean-navy"}">${escapeHtml(sub.label)}</span>
-                                      <span class="font-mono text-[10px] text-slate-500">${escapeHtml(sub.regulation)}</span>
-                                    </div>
-                                    <p class="text-slate-600 leading-relaxed">${escapeHtml(sub.detail)}</p>
-                                  </div>
-                                </label>
-                              </li>`;
-                          })
-                          .join("")}
-                      </ul>
-                    </div>
-
-                    <!-- 2. Role-Specific Responsibilities Box (Adapts to All 5 ICPs) -->
-                    <div class="rounded-lg bg-white border border-brand-border p-4 space-y-2 text-xs">
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <span class="font-display font-bold text-ocean-navy">${escapeHtml(ROLE_LABELS[activeRole] || "Exporter")} — What You Do Here</span>
-                        <span class="text-[11px] text-slate-500">Next Handoff: <strong class="text-ocean-navy">${escapeHtml(guidance.handoffTo)}</strong></span>
-                      </div>
-                      <p class="text-slate-700 leading-relaxed">${escapeHtml(guidance.ownerTask)}</p>
-                      <p class="p-2.5 rounded-md bg-amber-50 border border-amber-200 text-amber-950">
-                        <strong>Compliance Trap to Avoid:</strong> ${escapeHtml(guidance.complianceTrap)}
-                      </p>
-                    </div>
-
-                    <!-- 3. Governing Regulations & Quick Stage Actions -->
-                    <div class="space-y-3 pt-1">
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="text-[11px] font-semibold text-slate-500 mr-1">Governing Regulations:</span>
-                        ${st.regulations
-                          .map(
-                            (reg) => `<span class="px-2.5 py-1 rounded-md bg-white border border-hairline text-[11px] font-mono text-ocean-navy" title="${escapeHtml(reg.label)}">${escapeHtml(reg.code)}</span>`
-                          )
-                          .join("")}
-                      </div>
-
-                      <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-hairline">
-                        <button type="button" data-stage-primary-cta="${idx}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
-                          ${escapeHtml(st.ctaLabel)}
-                        </button>
-                        ${st.documents
-                          .slice(0, 2)
-                          .map(
-                            (doc) => `<button type="button" data-open-stage-pdf="${escapeHtml(doc.pdfKey)}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">View ${escapeHtml(doc.label)}</button>`
-                          )
-                          .join("")}
-                        <button type="button" data-ask-ai="${escapeHtml(stageAiPrompt)}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-ocean-navy hover:text-white text-ocean-navy text-xs font-semibold">
-                          Ask AI About Stage ${st.stageNum}
-                        </button>
-                        ${
-                          st.stageNum === 2
-                            ? `<button type="button" data-focus-container-3d class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-brand-border bg-brand-soft hover:bg-brand hover:text-white text-brand text-xs font-semibold">Inspect 3D Container Cutaway</button>`
-                            : ""
-                        }
-                      </div>
-                    </div>
-                  </div>
-                </details>`;
-            })
-            .join("")}
+        <section id="tracker-inspector-panel" class="lg:col-span-8 card-surface overflow-hidden">
+          ${renderTrackerInspectorInnerHtml(activeStage, stageIdx, insights, activeShp, isLinkedSample, activeRole, activeCor, liveDem)}
         </section>
 
-        <!-- Right Command Rail (3D ISO Container VGM Twin + Corridor Map + 22-Rule Compliance + Savings + AI Copilot) -->
-        <aside class="lg:col-span-4 space-y-5">
-          <!-- Interactive Three.js 3D 40ft ISO Container & SOLAS VGM Cargo Twin -->
-          <div id="tracker-container-card" class="rounded-xl bg-ocean-navy text-white p-5 space-y-3.5">
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0">
-                <h2 class="font-display font-bold text-base">3D Container &amp; SOLAS VGM Twin</h2>
-                <p class="text-xs text-slate-300 mt-0.5">${c.packages} ISPM-15 crates &middot; 40&prime; High-Cube ISO</p>
-              </div>
-              <span class="px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold shrink-0 ${
-                weightDeltaKg > 0.5 ? "bg-red-500/20 border border-red-400/50 text-red-200" : "bg-emerald-500/20 border border-emerald-400/50 text-emerald-200"
-              }">
-                ${weightDeltaKg > 0.5 ? `Δ ${weightDeltaKg.toFixed(0)} kg` : "VGM Clear"}
-              </span>
-            </div>
+        <aside class="lg:col-span-4 space-y-4">
+          <div id="tracker-summary-panel" class="card-surface p-5 space-y-4">
+            ${renderTrackerSummaryInnerHtml(activeShp, isLinkedSample, report, eff, c, plGrossKg, weightDeltaKg, rfidSealed, docsClean)}
+          </div>
 
-            <div class="three-stage-viewport h-[215px] sm:h-[235px] w-full">
-              <div id="tracker-container-canvas" tabindex="0" role="region" aria-label="Interactive 3D 40-foot ISO container cargo twin. Use pointer drag or arrow keys to rotate." class="w-full h-full"></div>
-              <div class="pointer-events-none absolute top-2 left-2 flex items-center gap-1.5">
-                <span class="px-2 py-0.5 rounded bg-ocean-deep/85 border border-white/15 text-[10px] font-mono text-slate-200">
-                  Drag or arrows
-                </span>
-              </div>
-              <div class="absolute top-2 right-2 flex items-center gap-1">
-                <button type="button" data-container-ctrl="toggle-pause" aria-pressed="false" aria-label="Pause or resume container rotation" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[34px] px-2 rounded bg-ocean-deep/85 hover:bg-brand border border-white/20 text-[10px] font-mono text-white">
-                  Pause
-                </button>
-                <button type="button" data-container-ctrl="reset" title="Reset 3D camera" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[34px] px-2 rounded bg-ocean-deep/85 hover:bg-brand border border-white/20 text-[10px] font-mono text-white">
-                  Reset
-                </button>
-              </div>
-              <div class="pointer-events-none absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 text-[10px] font-mono">
-                <span class="px-2 py-0.5 rounded bg-ocean-deep/85 border border-white/15 ${rfidSealed ? "text-emerald-300" : "text-amber-300"}">
-                  RFID Seal: ${rfidSealed ? "LOCKED" : "PENDING"}
-                </span>
-                <span id="container-mode-badge" class="px-2 py-0.5 rounded bg-ocean-deep/85 border border-white/15 text-sky-200">
-                  ${state.containerViewMode === "solid" ? "Doors Closed" : state.containerViewMode === "vgm" ? "VGM Alert View" : "X-Ray Cutaway"}
-                </span>
-              </div>
-            </div>
-
-            <div role="group" aria-label="3D Container inspection mode" class="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-ocean-deep/90 border border-white/10">
-              ${[
-                ["xray", "X-Ray Crates"],
-                ["solid", "RFID Seal"],
-                ["vgm", "VGM Diff"],
-              ]
-                .map(
-                  ([modeKey, modeLbl]) => `
-                <button type="button" data-container-mode="${modeKey}" aria-pressed="${state.containerViewMode === modeKey}" class="three-mode-tab btn-tactile min-h-[44px] sm:min-h-[36px] rounded-md text-[11px] font-semibold">
-                  ${modeLbl}
-                </button>`
-                )
+          <div class="lg:hidden card-surface p-4 space-y-2">
+            <label for="tracker-role-lens" class="text-xs font-semibold text-ocean-navy block">Switch Perspective (5 Trade ICPs)</label>
+            <select id="tracker-role-lens" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-ocean-navy text-base sm:text-xs font-semibold">
+              ${Object.entries(ROLE_LABELS)
+                .map(([k, lbl]) => `<option value="${k}" ${activeRole === k ? "selected" : ""}>${escapeHtml(lbl)}</option>`)
                 .join("")}
-            </div>
-
-            <div class="grid grid-cols-3 gap-2 text-xs">
-              <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
-                <span class="text-[10px] text-slate-400 block">Packing List</span>
-                <span class="font-mono font-semibold text-white tabular-nums">${plGrossKg.toLocaleString("en-US")} kg</span>
-              </div>
-              <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
-                <span class="text-[10px] text-slate-400 block">Bill of Lading</span>
-                <span class="font-mono font-semibold text-white tabular-nums">${blGrossKg.toLocaleString("en-US")} kg</span>
-              </div>
-              <div class="p-2.5 rounded-lg ${weightDeltaKg > 0.5 ? "bg-red-500/15 border-red-400/40" : "bg-emerald-500/15 border-emerald-400/40"} border">
-                <span class="text-[10px] ${weightDeltaKg > 0.5 ? "text-red-200" : "text-emerald-200"} block">SOLAS Delta</span>
-                <span class="font-mono font-semibold tabular-nums ${weightDeltaKg > 0.5 ? "text-red-100" : "text-emerald-100"}">${weightDeltaKg > 0.5 ? `${weightDeltaKg.toFixed(0)} kg` : "0.0 kg"}</span>
-              </div>
-            </div>
-
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              ${
-                hasWeightBlocker
-                  ? `<button type="button" data-fix-inline="UCP-006A" class="btn-tactile flex-1 min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Fix ${weightDeltaKg.toFixed(0)} kg Weight Inline</button>
-                     <a href="/ports" data-nav="/ports" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center">3D Globe</a>`
-                  : `<a href="/ports" data-nav="/ports" class="btn-tactile w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold inline-flex items-center justify-center">Open 3D Sea Route Globe</a>`
-              }
-            </div>
-          </div>
-
-          <!-- Dark Deep-Ocean-Navy Live Corridor Telemetry Card -->
-          <div class="rounded-xl bg-ocean-navy text-white p-5 space-y-4">
-            <div class="flex items-start justify-between gap-2">
-              <div>
-                <h2 class="font-display font-bold text-base">Live Ocean Corridor</h2>
-                <p class="text-xs text-slate-300 mt-0.5">${escapeHtml(c.originCode)} to ${escapeHtml(c.destCode)} via ${escapeHtml(c.midpointLabel)}</p>
-              </div>
-              <a href="/ports" data-nav="/ports" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center shrink-0">
-                3D Sea Route
-              </a>
-            </div>
-            <div class="rounded-lg bg-ocean-deep/80 border border-white/10 p-2.5">
-              ${renderCorridorSvgHtml(eff, report)}
-            </div>
-            <div class="grid grid-cols-2 gap-2 text-xs">
-              <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
-                <span class="text-[10px] text-slate-400 block">Carrier &amp; Weight</span>
-                <span class="font-mono font-semibold text-white tabular-nums">${escapeHtml(c.carrier)} &middot; ${c.grossWeightKg} kg</span>
-              </div>
-              <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
-                <span class="text-[10px] text-slate-400 block">Incoterm &amp; Freight</span>
-                <span class="font-mono font-semibold text-white">${escapeHtml(c.incotermCode)} &middot; ${escapeHtml(c.freightTerms)}</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Regulatory Compliance Guardrail Score Card (22 Deterministic Rules) -->
-          <div class="card-surface p-5 space-y-4">
-            <div class="flex items-center justify-between gap-2">
-              <div>
-                <h2 class="font-display font-bold text-base text-ocean-navy">Regulatory Compliance Score</h2>
-                <p class="text-xs text-slate-500">Zero-LLM deterministic verification</p>
-              </div>
-              <span class="font-mono font-bold text-base tabular-nums ${docsClean ? "text-emerald-700" : "text-red-700"}">
-                ${report.rules_passed}/${report.rules_checked}
-              </span>
-            </div>
-            <div class="space-y-2.5 text-xs">
-              ${regGroups
-                .map(([label, items]) => {
-                  const checked = items.filter((i) => i.status !== "SKIPPED");
-                  const passed = checked.filter((i) => i.status === "PASS").length;
-                  const failed = checked.filter((i) => i.status === "FAIL").length;
-                  return `
-                    <div class="p-3 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-2">
-                      <span class="font-semibold text-ocean-navy">${escapeHtml(label)}</span>
-                      <span class="font-mono tabular-nums font-semibold ${failed > 0 ? "text-red-700" : "text-emerald-700"}">
-                        ${passed}/${checked.length} PASS${failed > 0 ? ` · ${failed} FAIL` : ""}
-                      </span>
-                    </div>`;
-                })
-                .join("")}
-            </div>
-            <div class="grid grid-cols-2 gap-2">
-              <button type="button" data-jump-wb-tab="proofs" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">
-                View All ${report.rule_evaluations.length} Rules
-              </button>
-              <button type="button" data-open-compliance class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-mist hover:border-brand text-slate-700 text-xs font-semibold">
-                Standards &amp; Privacy
-              </button>
-            </div>
-          </div>
-
-          <!-- Itemized Shipment Cost-Savings Ledger -->
-          <div class="card-surface p-5 space-y-4">
-            <h2 class="font-display font-bold text-base text-ocean-navy">Where This Shipment Saves Cost</h2>
-            <div class="space-y-2.5 text-xs">
-              <div class="p-3 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-2">
-                <span class="font-medium text-ocean-navy">Bank Discrepancy Fees</span>
-                <span class="font-mono font-bold text-ocean-navy tabular-nums">${fmtMoney(eff.bankFee, "USD")}</span>
-              </div>
-              <div class="p-3 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-2">
-                <span class="font-medium text-ocean-navy">Indian RoDTEP Credit</span>
-                <span class="font-mono font-bold text-emerald-700 tabular-nums">${fmtMoney(eff.rodtepRisk, "USD")}</span>
-              </div>
-              <div class="p-3 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-2">
-                <span class="font-medium text-ocean-navy">Demurrage Avoided (${state.routeIntelForm.delay_days}d)</span>
-                <span class="font-mono font-bold text-ocean-navy tabular-nums">${fmtInr(liveDem.totalInr)}</span>
-              </div>
-              <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2">
-                <span class="font-semibold text-emerald-950">Total Potential Savings</span>
-                <span class="font-mono font-bold text-sm text-emerald-800 tabular-nums">${fmtMoneyWhole(eff.totalExposure + liveDem.totalUsd, "USD")}</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Quick AI Copilot + File Upload Launch Card -->
-          <div class="card-surface p-5 space-y-3 border-brand-border bg-brand-soft/40">
-            <h2 class="font-display font-bold text-sm text-ocean-navy">Need help with any stage or PDF?</h2>
-            <p class="text-xs text-slate-600 leading-relaxed">
-              Ask ClearPort AI by voice or text, or upload a draft invoice, weighment slip, or LC photo right inside chat for instant compliance feedback.
-            </p>
-            <button type="button" data-open-copilot class="btn-tactile w-full min-h-[44px] rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold">
-              Open AI Copilot &amp; Upload File
-            </button>
+            </select>
           </div>
         </aside>
       </div>
@@ -3298,12 +4128,8 @@ function viewWorkbench() {
           </div>
           ${renderRiskGaugeHtml(eff.riskScore, eff.status)}
         </div>
-        <div class="lg:col-span-5 p-4 sm:p-5 bg-ocean-navy text-white flex flex-col justify-center">
-          <div class="flex items-center justify-between text-xs text-slate-300 mb-1.5">
-            <span>Shipment Corridor Status</span>
-            <span class="font-mono tabular-nums">Cutoff: ${escapeHtml(report.presentation_deadline || "—")}</span>
-          </div>
-          ${renderCorridorSvgHtml(eff, report)}
+        <div class="lg:col-span-5 p-5 bg-ocean-navy text-white flex flex-col justify-center">
+          ${renderWorkbenchCorridorSummaryHtml(eff, report)}
         </div>
       </section>
 
@@ -3414,38 +4240,39 @@ function viewPorts() {
   const cor = resolveActiveCorridor(rf.origin_port, rf.destination_port);
   const activeLaneId = `${cor.origin}-${cor.dest}`;
   const isReroute = state.globeRouteMode === "reroute";
+  const allFleet = getCombinedFleetShipments();
 
   return `
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
-      <section class="photo-corridor-vessel rounded-xl text-white p-6 sm:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div class="space-y-2 max-w-2xl">
-          <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl leading-tight">
-            Live Ports, 3D Ocean Routes &amp; Demurrage Calculator
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+      <div class="flex flex-col md:flex-row md:items-end justify-between gap-3">
+        <div>
+          <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">
+            Global Ports, 3D Sea Lanes &amp; Delay Exposure
           </h1>
-          <p class="text-sm text-slate-200 leading-relaxed">
-            Explore global shipping corridors on the interactive 3D Maritime Globe, simulate Suez vs. Cape reroutes, calculate exact port storage &amp; detention costs, and pull live public maritime bulletins.
+          <p class="text-xs sm:text-sm text-slate-600 mt-0.5">
+            Simulate Suez vs. Cape reroutes on the 3D orbital globe, ${allFleet.length ? `inspect all ${allFleet.length} fleet vessels` : "inspect your global fleet"}, and model exact port demurrage live.
           </p>
         </div>
-        <button type="button" id="ti-sync-active" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold shrink-0">
+        <button type="button" id="ti-sync-active" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold shrink-0">
           Sync From Active Shipment
         </button>
-      </section>
+      </div>
 
-      <!-- Interactive Three.js 3D Maritime Trade Corridor Globe Command Deck -->
-      <section class="rounded-xl bg-ocean-navy text-white p-4 sm:p-5 border border-slate-800 shadow-lg">
+      <!-- Cinema-Grade Three.js 3D Orbital Maritime Command Deck -->
+      <section id="ports-command-theater" class="command-theater-shell text-white p-4 sm:p-5">
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
           <!-- 3D WebGL Globe Stage -->
           <div class="lg:col-span-8 flex flex-col">
-            <div class="three-stage-viewport h-[340px] sm:h-[420px] w-full flex-1">
-              <div id="ports-globe-canvas" tabindex="0" role="region" aria-label="Interactive 3D maritime trade corridor globe. Use pointer drag or arrow keys to rotate." class="w-full h-full"></div>
+            <div class="three-stage-viewport h-[360px] sm:h-[460px] w-full flex-1">
+              <div id="ports-globe-canvas" tabindex="0" role="region" aria-label="Interactive 3D orbital maritime trade corridor globe. Use pointer drag or arrow keys to rotate." class="w-full h-full"></div>
 
-              <!-- Top-Left Active Corridor HUD -->
-              <div class="pointer-events-none absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5 max-w-[58%] sm:max-w-[66%]">
-                <span id="globe-corridor-pill" class="px-2.5 py-1 rounded-full bg-ocean-deep/90 border border-sky-400/35 text-[11px] font-mono font-semibold text-white">
-                  ${escapeHtml(cor.origin)} &rarr; ${escapeHtml(cor.dest)}
+              <!-- Top-Left Active Corridor HUD (Strict Mobile Anti-Overlap Width) -->
+              <div class="pointer-events-none absolute top-3 left-2.5 sm:left-3 flex flex-wrap items-center gap-1.5 max-w-[96px] sm:max-w-[58%]">
+                <span id="globe-corridor-pill" class="px-1.5 sm:px-2.5 py-1 rounded-full bg-slate-950/90 border border-sky-400/40 text-[10px] sm:text-[11px] font-mono font-semibold text-white truncate max-w-full">
+                  ${escapeHtml(cor.origin)}&rarr;${escapeHtml(cor.dest)}
                 </span>
-                <span id="globe-lane-pill" class="hidden sm:inline-flex px-2.5 py-1 rounded-full bg-ocean-deep/90 border ${
-                  isReroute ? "border-amber-400/50 text-amber-200" : "border-sky-400/35 text-sky-200"
+                <span id="globe-lane-pill" class="hidden sm:inline-flex px-2.5 py-1 rounded-full bg-slate-950/90 border ${
+                  isReroute ? "border-amber-400/50 text-amber-200" : "border-sky-400/40 text-sky-200"
                 } text-[11px] font-medium">
                   ${escapeHtml(isReroute ? cor.rerouteLabel : cor.primaryLabel)}
                 </span>
@@ -3453,20 +4280,24 @@ function viewPorts() {
 
               <!-- Top-Right Tactile Camera Controls (>=44px mobile touch targets) -->
               <div class="absolute top-2.5 right-2.5 flex items-center gap-1">
-                <button type="button" data-globe-ctrl="toggle-pause" aria-pressed="false" aria-label="Pause or resume globe rotation" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2 rounded-lg bg-ocean-deep/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Pause</button>
-                <button type="button" data-globe-ctrl="zoom-in" aria-label="Zoom in 3D globe" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-ocean-deep/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">+</button>
-                <button type="button" data-globe-ctrl="zoom-out" aria-label="Zoom out 3D globe" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-ocean-deep/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">&minus;</button>
-                <button type="button" data-globe-ctrl="reset" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2.5 rounded-lg bg-ocean-deep/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Reset</button>
+                <button type="button" data-toggle-fleet-overlay aria-pressed="${state.globeShowFleet}" class="hidden sm:inline-flex btn-tactile min-h-[36px] px-2.5 rounded-lg border text-[11px] font-mono font-semibold items-center ${
+                  state.globeShowFleet ? "bg-sky-500/20 border-sky-400/50 text-sky-200" : "bg-slate-950/90 border-white/20 text-slate-300"
+                }">Fleet (${allFleet.length})</button>
+                <button type="button" data-globe-ctrl="toggle-pause" aria-pressed="false" aria-label="Pause or resume globe rotation" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2 rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Pause</button>
+                <button type="button" data-globe-ctrl="zoom-in" aria-label="Zoom in 3D globe" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">+</button>
+                <button type="button" data-globe-ctrl="zoom-out" aria-label="Zoom out 3D globe" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">&minus;</button>
+                <button type="button" data-globe-ctrl="reset" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2.5 rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Reset</button>
+                <button type="button" data-toggle-fullscreen="#ports-command-theater" aria-pressed="false" aria-label="Toggle fullscreen 3D globe" class="hidden sm:inline-flex btn-tactile min-h-[36px] px-2.5 rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold items-center">Full</button>
               </div>
 
               <!-- Bottom Legend Bar -->
-              <div class="pointer-events-none absolute bottom-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div class="flex flex-wrap items-center gap-3 px-2.5 py-1.5 rounded-lg bg-ocean-deep/85 border border-white/10">
+              <div class="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div class="flex flex-wrap items-center gap-3 px-2.5 py-1.5 rounded-lg bg-slate-950/85 border border-white/10">
                   <span class="inline-flex items-center gap-1.5 text-sky-200"><span class="w-2.5 h-0.5 rounded bg-sky-400"></span>Primary Lane</span>
-                  <span class="inline-flex items-center gap-1.5 text-amber-200"><span class="w-2.5 h-0.5 rounded bg-amber-400"></span>Reroute / Alert</span>
+                  <span class="inline-flex items-center gap-1.5 text-amber-200"><span class="w-2.5 h-0.5 rounded bg-amber-400"></span>Cape Reroute</span>
                 </div>
-                <span class="hidden sm:inline-block px-2.5 py-1 rounded-lg bg-ocean-deep/85 border border-white/10 text-slate-300 font-mono text-[10px]">
-                  Drag or arrows &middot; Click any port pin
+                <span class="hidden sm:inline-block px-2.5 py-1 rounded-lg bg-slate-950/85 border border-white/10 text-slate-300 font-mono text-[10px]">
+                  Drag or arrows &middot; Click port pins or fleet ships
                 </span>
               </div>
             </div>
@@ -4406,13 +5237,317 @@ function syncPortsGlobeUiInPlace(root, { flyTo = false } = {}) {
       destPort: rf.destination_port,
       routeMode: state.globeRouteMode,
       riskLevel: state.routeIntelResult?.overall_risk_level || "MODERATE",
+      fleetShipments: getCombinedFleetShipments(),
+      activeShipmentId: state.fleet.activeId || null,
+      showAllFleet: state.globeShowFleet,
       flyTo,
     });
   }
 }
 
+function getTrackerRenderContext() {
+  const report = state.report;
+  const eff = getEffectiveMetrics();
+  if (!report || !eff) return null;
+  const c = deriveCorridor(report);
+  const stages = buildLifecycleStages(report, eff, c);
+  const liveDem = computeClientDemurrage(state.routeIntelForm);
+  const activeRole = VALID_ROLES.has(state.role) ? state.role : "seller";
+  const allFleet = getCombinedFleetShipments();
+  const kpis = computeFleetKpis(allFleet);
+  const activeShp = getActiveFleetShipment();
+  const isLinkedSample = !activeShp || activeShp.is_linked_sample;
+  const filteredFleet = getFilteredFleetList();
+  const stageIdx = Math.max(0, Math.min(6, Number(state.trackerStage ?? 1)));
+  const activeStage = stages[stageIdx] || stages[1];
+  const insights = buildStageDeepInsights(activeStage, activeShp, eff, c, liveDem);
+  const activeCor = resolveActiveCorridor(
+    activeShp?.origin_port || c.originRaw,
+    activeShp?.dest_port || c.destRaw
+  );
+  const plGrossKg = Number(activeShp?.pl_gross_kg ?? report.extracted_bundle?.packing_list?.gross_weight_kg ?? c.grossWeightKg ?? 4820);
+  const blGrossKg = Number(activeShp?.bl_gross_kg ?? report.extracted_bundle?.bill_of_lading?.gross_weight_kg ?? plGrossKg);
+  const weightDeltaKg = Math.abs(plGrossKg - blGrossKg);
+  const docsClean = isLinkedSample ? eff.status === "CLEAR" : activeShp?.status === "CLEARED" || weightDeltaKg <= 0.5;
+  const sealKey = isLinkedSample ? c.lcNumber : activeShp.lc_number || activeShp.shipment_code;
+  const rfidSealed = isManualStepDone(sealKey, "s2_eseal", !isLinkedSample && Number(activeShp?.current_stage_idx ?? 0) >= 2);
+  return {
+    report,
+    eff,
+    c,
+    stages,
+    liveDem,
+    activeRole,
+    allFleet,
+    kpis,
+    activeShp,
+    isLinkedSample,
+    filteredFleet,
+    stageIdx,
+    activeStage,
+    insights,
+    activeCor,
+    plGrossKg,
+    blGrossKg,
+    weightDeltaKg,
+    docsClean,
+    rfidSealed,
+  };
+}
+
+function syncTrackerUiInPlace(
+  root,
+  { update3d = true, flyTo = false, stageOnly = false, refreshFleet = true, refreshKpis = true, refreshSummary = true } = {}
+) {
+  if (!root || !root.querySelector("#tracker-command-theater")) return;
+  const ctx = getTrackerRenderContext();
+  if (!ctx) return;
+
+  const {
+    report,
+    eff,
+    c,
+    stages,
+    liveDem,
+    activeRole,
+    allFleet,
+    kpis,
+    activeShp,
+    isLinkedSample,
+    filteredFleet,
+    stageIdx,
+    activeStage,
+    insights,
+    activeCor,
+    plGrossKg,
+    blGrossKg,
+    weightDeltaKg,
+    docsClean,
+    rfidSealed,
+  } = ctx;
+
+  const setText = (sel, val) => {
+    const el = root.querySelector(sel);
+    if (el) el.textContent = val;
+  };
+
+  if (refreshKpis) {
+    setText("#kpi-fleet-total", String(kpis.total));
+    setText("#kpi-fleet-value", fmtMoneyWhole(kpis.totalValue, "USD"));
+    setText("#kpi-fleet-action", String(kpis.actionCount));
+    setText("#kpi-fleet-ready", `avg ${kpis.avgReady}% ready`);
+    setText("#kpi-fleet-savings", fmtMoneyWhole(kpis.totalSavings, "USD"));
+    const actCard = root.querySelector("#kpi-fleet-action-card");
+    if (actCard) {
+      actCard.className = `card-surface px-4 py-3.5 ${kpis.actionCount > 0 ? "border-red-200 bg-red-50/30" : "border-emerald-200 bg-emerald-50/30"}`;
+    }
+    const actLbl = root.querySelector("#kpi-fleet-action-lbl");
+    if (actLbl) {
+      actLbl.className = `text-[11px] font-medium ${kpis.actionCount > 0 ? "text-red-700" : "text-emerald-700"} block`;
+    }
+    const actVal = root.querySelector("#kpi-fleet-action");
+    if (actVal) {
+      actVal.className = `font-display font-bold text-2xl tabular-nums ${kpis.actionCount > 0 ? "text-red-700" : "text-emerald-700"}`;
+    }
+    const filterLabels = {
+      ALL: `All (${allFleet.length})`,
+      ACTION_REQUIRED: `Action Needed (${kpis.actionCount})`,
+      FACTORY: "Factory & Origin",
+      IN_TRANSIT: `At Sea (${kpis.transitCount})`,
+      CLEARED: `Cleared (${kpis.clearedCount})`,
+    };
+    root.querySelectorAll("[data-fleet-filter]").forEach((b) => {
+      const key = b.dataset.fleetFilter || "ALL";
+      if (filterLabels[key]) b.textContent = filterLabels[key];
+    });
+    setText("#tracker-fleet-overlay-btn", `All Fleet (${allFleet.length})`);
+  }
+
+  if (refreshFleet) {
+    const grid = root.querySelector("#fleet-cards-grid");
+    if (grid) {
+      grid.innerHTML = renderFleetCardsHtml(filteredFleet, activeShp);
+      bindSharedActionHandlers(grid);
+    }
+  }
+
+  // Theater Header & HUD badges
+  setText("#tracker-header-code", activeShp?.shipment_code || c.lcNumber);
+  setText("#tracker-header-route", `${activeShp?.factory_location || "Chakan MIDC, Pune"} → ${activeCor.origin} → ${activeCor.dest}`);
+  setText(
+    "#tracker-header-meta",
+    `${activeShp?.container_number || "MSKU 904821 4"} · ${activeShp?.vessel_name || c.carrier} · ${fmtMoneyWhole(activeShp?.value_usd || c.amount, "USD")} (${activeShp?.incoterm || c.incotermCode})`
+  );
+  setText("#tracker-hud-stage", `${activeStage.stageNum}. ${FLEET_STAGE_SHORT[stageIdx]}`);
+  const hudReady = root.querySelector("#tracker-hud-ready");
+  if (hudReady) {
+    hudReady.textContent = `${insights.readinessPct}% Ready`;
+    hudReady.className = `hidden sm:inline-flex px-2.5 py-1 rounded-full bg-slate-950/90 border ${
+      insights.readinessPct >= 85 ? "border-emerald-400/50 text-emerald-300" : "border-amber-400/50 text-amber-200"
+    } text-[11px] font-mono font-semibold`;
+  }
+  setText("#tracker-hud-container", activeShp?.container_number || "MSKU 904821 4");
+  const hudVgm = root.querySelector("#tracker-hud-vgm");
+  if (hudVgm) {
+    hudVgm.textContent = weightDeltaKg > 0.5 ? `SOLAS VGM Δ ${weightDeltaKg.toFixed(0)} kg` : "SOLAS VGM Verified";
+    hudVgm.className = `hidden sm:inline-flex px-2.5 py-1 rounded-full bg-slate-950/90 border ${
+      weightDeltaKg > 0.5 ? "border-red-400/60 text-red-200" : "border-emerald-400/60 text-emerald-200"
+    } text-[11px] font-mono font-semibold`;
+  }
+  setText("#tracker-hud-pl", `${plGrossKg.toLocaleString("en-US")} kg`);
+  setText("#tracker-hud-bl", `${blGrossKg.toLocaleString("en-US")} kg`);
+
+  // Docked 7-stage rail buttons inside Command Theater
+  const theaterEl = root.querySelector("#tracker-command-theater");
+  theaterEl?.querySelectorAll("[data-theater-stage]").forEach((btn) => {
+    const idx = Number(btn.dataset.theaterStage || 0);
+    btn.setAttribute("aria-pressed", String(idx === stageIdx));
+    const dot = btn.querySelector("span.rounded-full");
+    if (dot && stages[idx]) {
+      const st = stages[idx];
+      const dotCls =
+        st.state === "done" || (!isLinkedSample && idx < Number(activeShp?.current_stage_idx ?? 1))
+          ? "bg-emerald-400"
+          : st.state === "hold" && isLinkedSample
+          ? "bg-red-500"
+          : idx === Number(activeShp?.current_stage_idx ?? 1)
+          ? "bg-sky-400"
+          : "bg-slate-500";
+      dot.className = `w-2 h-2 rounded-full ${dotCls}`;
+    }
+  });
+
+  // Update Focused 4-Tab Inspector in place
+  const inspectorPanel = root.querySelector("#tracker-inspector-panel");
+  if (inspectorPanel) {
+    inspectorPanel.innerHTML = renderTrackerInspectorInnerHtml(
+      activeStage,
+      stageIdx,
+      insights,
+      activeShp,
+      isLinkedSample,
+      activeRole,
+      activeCor,
+      liveDem
+    );
+    bindSharedActionHandlers(inspectorPanel);
+  }
+
+  // Update Unified Summary Card in place
+  if (refreshSummary) {
+    const summaryPanel = root.querySelector("#tracker-summary-panel");
+    if (summaryPanel) {
+      summaryPanel.innerHTML = renderTrackerSummaryInnerHtml(
+        activeShp,
+        isLinkedSample,
+        report,
+        eff,
+        c,
+        plGrossKg,
+        weightDeltaKg,
+        rfidSealed,
+        docsClean
+      );
+      bindSharedActionHandlers(summaryPanel);
+    }
+  }
+
+  // Update live WebGL scene in place with ZERO context teardown
+  if (update3d && threeScenesModule) {
+    if (state.trackerTheaterMode === "globe") {
+      if (stageOnly) {
+        threeScenesModule.controlActiveMaritimeGlobe("focus-stage", stageIdx);
+      } else {
+        threeScenesModule.updateActiveMaritimeGlobe({
+          originPort: activeShp?.origin_port || c.originRaw,
+          destPort: activeShp?.dest_port || c.destRaw,
+          routeMode: state.globeRouteMode,
+          riskLevel: state.routeIntelResult?.overall_risk_level || "MODERATE",
+          fleetShipments: allFleet,
+          activeShipmentId: activeShp?.id || null,
+          showAllFleet: state.globeShowFleet,
+          flyTo,
+          focusStageIdx: stageIdx,
+        });
+      }
+    } else {
+      const hasWeightBlocker = isLinkedSample
+        ? Boolean(eff && eff.active.some((d) => d.id === "UCP-006A" || d.id === "UCP-006C"))
+        : weightDeltaKg > 0.5;
+      const hasPkgBlocker = isLinkedSample ? Boolean(eff && eff.active.some((d) => d.id === "UCP-006B")) : false;
+      threeScenesModule.updateActiveContainerTwin({
+        viewMode: state.containerViewMode,
+        containerNumber: activeShp?.container_number || "MSKU 904821 4",
+        packages: Number(activeShp?.packages || c.packages || 30),
+        plGrossKg,
+        blGrossKg: hasWeightBlocker ? blGrossKg : plGrossKg,
+        weightMismatch: hasWeightBlocker,
+        packageMismatch: hasPkgBlocker,
+        rfidSealed,
+        docsClean,
+      });
+    }
+  }
+}
+
+function switchTrackerTheaterModeInPlace(root, nextModeRaw, presetRaw = null, { scrollIntoView = false } = {}) {
+  if (!root) return;
+  const theaterEl = root.querySelector("#tracker-command-theater");
+  const viewport = root.querySelector("#tracker-theater-viewport");
+  if (!theaterEl || !viewport) return;
+
+  const nextMode = nextModeRaw === "container" ? "container" : "globe";
+  const validPresets = new Set(["xray", "vgm", "solid"]);
+  const preset = presetRaw && validPresets.has(presetRaw) ? presetRaw : null;
+  if (preset) state.containerViewMode = preset;
+
+  if (scrollIntoView && !document.fullscreenElement) {
+    theaterEl.scrollIntoView({
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+      block: "start",
+    });
+  }
+
+  if (state.trackerTheaterMode === nextMode) {
+    if (nextMode === "container" && preset) {
+      if (threeScenesModule) threeScenesModule.controlActiveContainerTwin("mode", state.containerViewMode);
+      viewport.querySelectorAll("[data-container-mode]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.containerMode === state.containerViewMode));
+      });
+    }
+    return;
+  }
+
+  const ctx = getTrackerRenderContext();
+  if (!ctx) return;
+
+  state.trackerTheaterMode = nextMode;
+  teardownThreeScenesIfLoaded();
+
+  theaterEl.querySelectorAll("[data-theater-mode]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.theaterMode === nextMode));
+  });
+  const overlayBtn = theaterEl.querySelector("#tracker-fleet-overlay-btn");
+  if (overlayBtn) overlayBtn.classList.toggle("hidden", nextMode !== "globe");
+
+  viewport.innerHTML = renderTrackerTheaterViewportHtml(
+    ctx.activeShp,
+    ctx.activeStage,
+    ctx.stageIdx,
+    ctx.insights,
+    ctx.c,
+    ctx.plGrossKg,
+    ctx.blGrossKg,
+    ctx.weightDeltaKg
+  );
+  bindSharedActionHandlers(viewport);
+  mountActiveThreeScenes(root);
+}
+
 async function mountActiveThreeScenes(root) {
-  const globeHost = root.querySelector("#ports-globe-canvas");
+  const portsGlobeHost = root.querySelector("#ports-globe-canvas");
+  const trackerGlobeHost = root.querySelector("#tracker-globe-canvas");
+  const globeHost = portsGlobeHost || trackerGlobeHost;
   const containerHost = root.querySelector("#tracker-container-canvas");
   if (!globeHost && !(containerHost && state.report)) return;
 
@@ -4426,23 +5561,51 @@ async function mountActiveThreeScenes(root) {
       globeHost.innerHTML = `<div class="w-full h-full flex items-center justify-center p-6 text-center text-xs text-slate-300">3D Globe unavailable offline — all corridor and demurrage controls remain active.</div>`;
     }
     if (containerHost) {
-      containerHost.innerHTML = `<div class="w-full h-full flex items-center justify-center p-5 text-center text-xs text-slate-300">3D Container preview unavailable — live SOLAS VGM figures below remain active.</div>`;
+      containerHost.innerHTML = `<div class="w-full h-full flex items-center justify-center p-5 text-center text-xs text-slate-300">3D Container preview unavailable — live SOLAS VGM figures remain active.</div>`;
     }
     return;
   }
 
   if (seq !== threeMountSeq) return;
 
+  const allFleet = getCombinedFleetShipments();
+  const activeShp = getActiveFleetShipment();
+
   if (globeHost && globeHost.isConnected) {
+    const isPortsView = Boolean(portsGlobeHost);
     const rf = state.routeIntelForm;
-    mod.mountMaritimeGlobe(globeHost, {
-      originPort: rf.origin_port,
-      destPort: rf.destination_port,
+    const originPort = isPortsView ? rf.origin_port : activeShp?.origin_port || rf.origin_port;
+    const destPort = isPortsView ? rf.destination_port : activeShp?.dest_port || rf.destination_port;
+
+    const handle = mod.mountMaritimeGlobe(globeHost, {
+      originPort,
+      destPort,
       routeMode: state.globeRouteMode,
       riskLevel: state.routeIntelResult?.overall_risk_level || "MODERATE",
+      fleetShipments: allFleet,
+      activeShipmentId: activeShp?.id || null,
+      showAllFleet: state.globeShowFleet,
+      focusStageIdx: isPortsView ? null : state.trackerStage,
+      onSelectShipment: (shipmentId) => {
+        selectFleetShipment(shipmentId, { switchStage: !isPortsView });
+      },
       onSelectPort: (port) => {
         const viewRoot = document.getElementById("view-root");
         if (!viewRoot) return;
+        if (!isPortsView) {
+          if (port.role === "origin") state.trackerStage = 3;
+          else if (port.role === "dest") state.trackerStage = 5;
+          else state.trackerStage = 4;
+          showToast(`Focused ${port.name} (${port.code}) in Journey Inspector.`, "info");
+          syncTrackerUiInPlace(viewRoot, {
+            update3d: true,
+            flyTo: true,
+            stageOnly: true,
+            refreshFleet: false,
+            refreshKpis: false,
+          });
+          return;
+        }
         if (port.code === "CAPE") {
           const cor = resolveActiveCorridor(state.routeIntelForm.origin_port, state.routeIntelForm.destination_port);
           state.globeRouteMode = "reroute";
@@ -4469,25 +5632,42 @@ async function mountActiveThreeScenes(root) {
         }
       },
     });
+    if (handle && handle.isPaused()) {
+      root.querySelectorAll('[data-globe-ctrl="toggle-pause"]').forEach((b) => {
+        b.setAttribute("aria-pressed", "true");
+        b.textContent = "Play";
+      });
+    }
   }
 
   if (containerHost && containerHost.isConnected && state.report) {
     const eff = getEffectiveMetrics();
     const c = deriveCorridor(state.report);
-    const plGrossKg = Number(state.report.extracted_bundle?.packing_list?.gross_weight_kg ?? c.grossWeightKg ?? 0);
-    const blGrossKg = Number(state.report.extracted_bundle?.bill_of_lading?.gross_weight_kg ?? plGrossKg);
-    const hasWeightBlocker = Boolean(eff && eff.active.some((d) => d.id === "UCP-006A" || d.id === "UCP-006C"));
-    const hasPkgBlocker = Boolean(eff && eff.active.some((d) => d.id === "UCP-006B"));
-    mod.mountContainerTwin(containerHost, {
+    const isLinked = !activeShp || activeShp.is_linked_sample;
+    const plGrossKg = Number(activeShp?.pl_gross_kg ?? state.report.extracted_bundle?.packing_list?.gross_weight_kg ?? c.grossWeightKg ?? 0);
+    const blGrossKg = Number(activeShp?.bl_gross_kg ?? state.report.extracted_bundle?.bill_of_lading?.gross_weight_kg ?? plGrossKg);
+    const hasWeightBlocker = isLinked
+      ? Boolean(eff && eff.active.some((d) => d.id === "UCP-006A" || d.id === "UCP-006C"))
+      : Math.abs(plGrossKg - blGrossKg) > 0.5;
+    const hasPkgBlocker = isLinked ? Boolean(eff && eff.active.some((d) => d.id === "UCP-006B")) : false;
+    const sealKey = isLinked ? c.lcNumber : activeShp.lc_number || activeShp.shipment_code;
+    const handle = mod.mountContainerTwin(containerHost, {
       viewMode: state.containerViewMode,
-      packages: Number(c.packages || 30),
+      containerNumber: activeShp?.container_number || "MSKU 904821 4",
+      packages: Number(activeShp?.packages || c.packages || 30),
       plGrossKg,
       blGrossKg: hasWeightBlocker ? blGrossKg : plGrossKg,
       weightMismatch: hasWeightBlocker,
       packageMismatch: hasPkgBlocker,
-      rfidSealed: isManualStepDone(c.lcNumber, "s2_eseal", false),
-      docsClean: Boolean(eff && eff.status === "CLEAR"),
+      rfidSealed: isManualStepDone(sealKey, "s2_eseal", !isLinked && Number(activeShp?.current_stage_idx ?? 0) >= 2),
+      docsClean: isLinked ? Boolean(eff && eff.status === "CLEAR") : !hasWeightBlocker && activeShp?.status === "CLEARED",
     });
+    if (handle && handle.isPaused()) {
+      root.querySelectorAll('[data-container-ctrl="toggle-pause"]').forEach((b) => {
+        b.setAttribute("aria-pressed", "true");
+        b.textContent = "Play";
+      });
+    }
   }
 }
 
@@ -4603,95 +5783,59 @@ function readAdvisoryInputs(root) {
   f.shipment_value_usd = parseNonEmptyNumber(root.querySelector("#adv-val-usd"), f.shipment_value_usd);
 }
 
-function bindDynamicHandlers(root) {
-  root.querySelectorAll("[data-nav]").forEach((el) => {
-    el.addEventListener("click", (e) => {
+function onOnce(el, event, fn, key = event) {
+  if (!el) return;
+  const flag = `cpBound_${key}`;
+  if (el.dataset[flag]) return;
+  el.dataset[flag] = "1";
+  el.addEventListener(event, fn);
+}
+
+function bindSharedActionHandlers(scope) {
+  if (!scope) return;
+  const getViewRoot = () => document.getElementById("view-root");
+
+  scope.querySelectorAll("[data-nav]").forEach((el) => {
+    onOnce(el, "click", (e) => {
       e.preventDefault();
       setRoute(el.getAttribute("data-nav"));
     });
   });
 
-  root.querySelectorAll("[data-set-role]").forEach((btn) => {
-    btn.addEventListener("click", () => setRole(btn.dataset.setRole));
+  scope.querySelectorAll("[data-quick-scenario]").forEach((btn) => {
+    onOnce(btn, "click", () => loadSamplePacket(btn.dataset.quickScenario));
   });
 
-  root.querySelectorAll("[data-quick-scenario]").forEach((btn) => {
-    btn.addEventListener("click", () => loadSamplePacket(btn.dataset.quickScenario));
+  scope.querySelectorAll("[data-download-pdf]").forEach((btn) => {
+    onOnce(btn, "click", downloadAuditPdfReport);
   });
 
-  root.querySelectorAll("[data-download-pdf]").forEach((btn) => {
-    btn.addEventListener("click", downloadAuditPdfReport);
-  });
-
-  const scrollSmoothOpts = () => ({
-    behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-    block: "start",
-  });
-
-  root.querySelectorAll("[data-open-stage]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.dataset.openStage || 0);
-      state.trackerStage = idx;
-      state.expandedStages = new Set([idx]);
-      setRoute("/tracker", {
-        scrollTop: false,
-        onAfterRender: () => {
-          document.getElementById(`stage-card-${idx}`)?.scrollIntoView(scrollSmoothOpts());
-        },
-      });
-    });
-  });
-
-  root.querySelectorAll("[data-jump-stage-card]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.dataset.jumpStageCard || 0);
-      state.trackerStage = idx;
-      state.expandedStages.add(idx);
-      render();
-      document.getElementById(`stage-card-${idx}`)?.scrollIntoView(scrollSmoothOpts());
-    });
-  });
-
-  root.querySelectorAll("[data-stage-details]").forEach((det) => {
-    det.addEventListener("toggle", () => {
-      const idx = Number(det.dataset.stageDetails);
-      if (det.open) state.expandedStages.add(idx);
-      else state.expandedStages.delete(idx);
-      const jumpBtn = root.querySelector(`[data-jump-stage-card="${idx}"]`);
-      if (jumpBtn) {
-        jumpBtn.classList.toggle("border-brand", det.open);
-        jumpBtn.classList.toggle("bg-brand-soft/60", det.open);
-        jumpBtn.classList.toggle("border-hairline", !det.open);
-        jumpBtn.classList.toggle("bg-white", !det.open);
-      }
-      const toggleAllBtn = root.querySelector("#tracker-toggle-all");
-      if (toggleAllBtn) {
-        const allOpen = state.expandedStages.size >= 7;
-        toggleAllBtn.setAttribute("aria-expanded", String(allOpen));
-        toggleAllBtn.textContent = allOpen ? "Collapse All Stages" : "Expand All 7 Stages";
-      }
-    });
-  });
-
-  root.querySelector("#tracker-toggle-all")?.addEventListener("click", () => {
-    const allOpen = state.expandedStages.size >= 7;
-    state.expandedStages = allOpen ? new Set() : new Set([0, 1, 2, 3, 4, 5, 6]);
-    render();
-  });
-
-  root.querySelectorAll("[data-manual-step]").forEach((chk) => {
-    chk.addEventListener("change", () => {
+  scope.querySelectorAll("[data-manual-step]").forEach((chk) => {
+    onOnce(chk, "change", () => {
       const stepId = chk.dataset.manualStep;
       const c = deriveCorridor(state.report);
+      const activeShp = getActiveFleetShipment();
+      const stepKey = !activeShp || activeShp.is_linked_sample ? c.lcNumber : activeShp.lc_number || activeShp.shipment_code;
       const def = chk.dataset.manualDefault === "1";
-      toggleManualStep(c.lcNumber, stepId, def);
-      render();
+      toggleManualStep(stepKey, stepId, def);
+      const viewRoot = getViewRoot();
+      if (state.route === "/tracker" && viewRoot && viewRoot.querySelector("#tracker-command-theater")) {
+        syncTrackerUiInPlace(viewRoot, {
+          update3d: true,
+          flyTo: false,
+          stageOnly: false,
+          refreshFleet: false,
+          refreshKpis: false,
+        });
+      } else {
+        render();
+      }
       document.getElementById("view-root")?.querySelector(`[data-manual-step="${CSS.escape(stepId)}"]`)?.focus();
     });
   });
 
-  root.querySelectorAll("[data-stage-primary-cta]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+  scope.querySelectorAll("[data-stage-primary-cta]").forEach((btn) => {
+    onOnce(btn, "click", () => {
       if (!state.report) return;
       const idx = Number(btn.dataset.stagePrimaryCta || 0);
       const eff = getEffectiveMetrics();
@@ -4701,8 +5845,8 @@ function bindDynamicHandlers(root) {
     });
   });
 
-  root.querySelectorAll("[data-open-stage-pdf]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+  scope.querySelectorAll("[data-open-stage-pdf]").forEach((btn) => {
+    onOnce(btn, "click", () => {
       const targetKey = btn.dataset.openStagePdf || "01_Letter_of_Credit.pdf";
       const docs = getActiveDocumentList();
       const matched = docs.find((d) => d.key === targetKey);
@@ -4712,38 +5856,15 @@ function bindDynamicHandlers(root) {
     });
   });
 
-  root.querySelectorAll("[data-open-compliance]").forEach((btn) => {
-    btn.addEventListener("click", openComplianceDialog);
-  });
-
-  root.querySelectorAll("[data-jump-wb-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+  scope.querySelectorAll("[data-jump-wb-tab]").forEach((btn) => {
+    onOnce(btn, "click", () => {
       state.workbenchTab = btn.dataset.jumpWbTab;
       setRoute("/workbench");
     });
   });
 
-  const errDismiss = root.querySelector("#global-err-dismiss, #wb-err-dismiss");
-  if (errDismiss) errDismiss.addEventListener("click", () => { state.errorMsg = null; render(); });
-
-  const jumpIntel = root.querySelector("#wb-jump-intel");
-  if (jumpIntel) {
-    jumpIntel.addEventListener("click", () => {
-      setRoute("/ports");
-    });
-  }
-
-  root.querySelectorAll("[data-wb-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const key = btn.dataset.wbTab;
-      state.workbenchTab = key;
-      render();
-      root.querySelector(`[data-wb-tab="${CSS.escape(key)}"]`)?.focus();
-    });
-  });
-
-  root.querySelectorAll("[data-fix-inline]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+  scope.querySelectorAll("[data-fix-inline]").forEach((btn) => {
+    onOnce(btn, "click", () => {
       const id = btn.dataset.fixInline;
       state.workbenchTab = "reaudit";
       const focusMap = {
@@ -4768,6 +5889,184 @@ function bindDynamicHandlers(root) {
         render();
         focusTarget();
       }
+    });
+  });
+
+  scope.querySelectorAll("[data-open-copilot]").forEach((btn) => {
+    onOnce(btn, "click", () => openCopilotDialog());
+  });
+
+  scope.querySelectorAll("[data-ask-ai]").forEach((btn) => {
+    onOnce(btn, "click", () => openCopilotDialog(btn.dataset.askAi, { autoSend: true }));
+  });
+
+  scope.querySelectorAll("[data-select-shipment]").forEach((btn) => {
+    onOnce(btn, "click", () => selectFleetShipment(btn.dataset.selectShipment));
+  });
+
+  scope.querySelectorAll("[data-delete-shipment]").forEach((btn) => {
+    onOnce(btn, "click", (e) => {
+      e.stopPropagation();
+      deleteFleetShipment(btn.dataset.deleteShipment);
+    });
+  });
+
+  scope.querySelectorAll("[data-theater-mode]").forEach((btn) => {
+    onOnce(btn, "click", () => {
+      const viewRoot = getViewRoot();
+      const nextMode = btn.dataset.theaterMode === "container" ? "container" : "globe";
+      const preset = btn.dataset.containerPreset || null;
+      switchTrackerTheaterModeInPlace(viewRoot, nextMode, preset, {
+        scrollIntoView: Boolean(preset),
+      });
+    });
+  });
+
+  scope.querySelectorAll("[data-theater-stage]").forEach((btn) => {
+    onOnce(btn, "click", () => {
+      const idx = Math.max(0, Math.min(6, Number(btn.dataset.theaterStage || 0)));
+      state.trackerStage = idx;
+      const viewRoot = getViewRoot();
+      if (viewRoot && viewRoot.querySelector("#tracker-command-theater")) {
+        syncTrackerUiInPlace(viewRoot, {
+          update3d: true,
+          flyTo: true,
+          stageOnly: true,
+          refreshFleet: false,
+          refreshKpis: false,
+        });
+      } else {
+        render();
+      }
+    });
+  });
+
+  const tabButtons = Array.from(scope.querySelectorAll("[data-inspector-tab]"));
+  tabButtons.forEach((btn, idx) => {
+    onOnce(btn, "click", () => {
+      const tab = btn.dataset.inspectorTab || "steps";
+      state.trackerInspectorTab = tab;
+      const viewRoot = getViewRoot();
+      if (viewRoot && viewRoot.querySelector("#tracker-command-theater")) {
+        syncTrackerUiInPlace(viewRoot, {
+          update3d: false,
+          refreshFleet: false,
+          refreshKpis: false,
+          refreshSummary: false,
+        });
+      } else {
+        render();
+      }
+      document.getElementById("view-root")?.querySelector(`[data-inspector-tab="${CSS.escape(tab)}"]`)?.focus();
+    });
+    onOnce(btn, "keydown", (e) => {
+      const keys = ["steps", "risks", "savings", "regulations"];
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % keys.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + keys.length) % keys.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = keys.length - 1;
+      if (nextIdx < 0) return;
+      e.preventDefault();
+      const nextKey = keys[nextIdx];
+      state.trackerInspectorTab = nextKey;
+      const viewRoot = getViewRoot();
+      if (viewRoot && viewRoot.querySelector("#tracker-command-theater")) {
+        syncTrackerUiInPlace(viewRoot, {
+          update3d: false,
+          refreshFleet: false,
+          refreshKpis: false,
+          refreshSummary: false,
+        });
+      }
+      document.getElementById("view-root")?.querySelector(`[data-inspector-tab="${CSS.escape(nextKey)}"]`)?.focus();
+    }, "keydown");
+  });
+
+  scope.querySelectorAll("[data-globe-ctrl]").forEach((btn) => {
+    onOnce(btn, "click", () => {
+      if (!threeScenesModule) return;
+      const action = btn.dataset.globeCtrl;
+      const res = threeScenesModule.controlActiveMaritimeGlobe(action);
+      if (action === "toggle-pause" && typeof res === "boolean") {
+        btn.setAttribute("aria-pressed", String(res));
+        btn.textContent = res ? "Play" : "Pause";
+      }
+    });
+  });
+
+  scope.querySelectorAll("[data-container-mode]").forEach((btn) => {
+    onOnce(btn, "click", () => {
+      const mode = btn.dataset.containerMode || "xray";
+      state.containerViewMode = mode;
+      if (threeScenesModule) threeScenesModule.controlActiveContainerTwin("mode", mode);
+      const containerScope = btn.closest("#tracker-theater-viewport") || scope;
+      containerScope.querySelectorAll("[data-container-mode]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.containerMode === mode));
+      });
+    });
+  });
+
+  scope.querySelectorAll("[data-container-ctrl]").forEach((btn) => {
+    onOnce(btn, "click", () => {
+      if (!threeScenesModule) return;
+      const action = btn.dataset.containerCtrl;
+      const res = threeScenesModule.controlActiveContainerTwin(action);
+      if (action === "toggle-pause" && typeof res === "boolean") {
+        btn.setAttribute("aria-pressed", String(res));
+        btn.textContent = res ? "Play" : "Pause";
+      }
+    });
+  });
+
+  onOnce(scope.querySelector("#tracker-advance-stage"), "click", advanceActiveFleetStage);
+}
+
+function bindDynamicHandlers(root) {
+  bindSharedActionHandlers(root);
+
+  root.querySelectorAll("[data-set-role]").forEach((btn) => {
+    btn.addEventListener("click", () => setRole(btn.dataset.setRole));
+  });
+
+  const scrollSmoothOpts = () => ({
+    behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    block: "start",
+  });
+
+  root.querySelectorAll("[data-open-stage]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.openStage || 0);
+      state.trackerStage = idx;
+      setRoute("/tracker", {
+        scrollTop: false,
+        onAfterRender: () => {
+          document.getElementById("tracker-command-theater")?.scrollIntoView(scrollSmoothOpts());
+        },
+      });
+    });
+  });
+
+  root.querySelectorAll("[data-open-compliance]").forEach((btn) => {
+    btn.addEventListener("click", openComplianceDialog);
+  });
+
+  const errDismiss = root.querySelector("#global-err-dismiss, #wb-err-dismiss");
+  if (errDismiss) errDismiss.addEventListener("click", () => { state.errorMsg = null; render(); });
+
+  const jumpIntel = root.querySelector("#wb-jump-intel");
+  if (jumpIntel) {
+    jumpIntel.addEventListener("click", () => {
+      setRoute("/ports");
+    });
+  }
+
+  root.querySelectorAll("[data-wb-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.wbTab;
+      state.workbenchTab = key;
+      render();
+      root.querySelector(`[data-wb-tab="${CSS.escape(key)}"]`)?.focus();
     });
   });
 
@@ -4887,18 +6186,80 @@ function bindDynamicHandlers(root) {
   root.querySelector("#wb-run-upload")?.addEventListener("click", runUploadedAudit);
   root.querySelector("#wb-run-live-sample")?.addEventListener("click", () => loadSamplePacket("trapped", { liveGemini: true }));
 
-  // Ports & Routes + 3D Maritime Globe + 3D Container Twin + Cost & Insurance handlers
-  root.querySelectorAll("[data-globe-ctrl]").forEach((btn) => {
+  // Multi-Shipment Fleet OS + Full-Width 3D Command Theater handlers (in-place filter/search/overlay/fullscreen)
+  const refreshFleetCardsInPlace = () => {
+    const grid = root.querySelector("#fleet-cards-grid");
+    if (!grid) return;
+    const filtered = getFilteredFleetList();
+    const activeShp = getActiveFleetShipment();
+    grid.innerHTML = renderFleetCardsHtml(filtered, activeShp);
+    bindSharedActionHandlers(grid);
+    root.querySelectorAll("[data-fleet-filter]").forEach((b) => {
+      const active = (b.dataset.fleetFilter || "ALL") === state.fleet.filter;
+      b.setAttribute("aria-pressed", String(active));
+      b.className = `btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-xs font-semibold border transition-colors ${
+        active ? "bg-ocean-navy border-ocean-navy text-white" : "bg-mist border-hairline text-slate-700 hover:border-brand"
+      }`;
+    });
+  };
+  root.querySelectorAll("[data-fleet-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (!threeScenesModule) return;
-      const action = btn.dataset.globeCtrl;
-      const res = threeScenesModule.controlActiveMaritimeGlobe(action);
-      if (action === "toggle-pause" && typeof res === "boolean") {
-        btn.setAttribute("aria-pressed", String(res));
-        btn.textContent = res ? "Play" : "Pause";
+      state.fleet.filter = btn.dataset.fleetFilter || "ALL";
+      refreshFleetCardsInPlace();
+    });
+  });
+  const fleetSearch = root.querySelector("#fleet-search-input");
+  if (fleetSearch) {
+    fleetSearch.addEventListener("input", (e) => {
+      state.fleet.search = e.target.value;
+      refreshFleetCardsInPlace();
+    });
+  }
+  root.querySelectorAll("[data-open-add-shipment]").forEach((btn) => {
+    btn.addEventListener("click", openAddShipmentDialog);
+  });
+  root.querySelectorAll("[data-toggle-fleet-overlay]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.globeShowFleet = !state.globeShowFleet;
+      btn.setAttribute("aria-pressed", String(state.globeShowFleet));
+      const isTrackerBtn = btn.id === "tracker-fleet-overlay-btn";
+      btn.className = isTrackerBtn
+        ? `${state.trackerTheaterMode !== "globe" ? "hidden " : ""}btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg border text-xs font-semibold ${
+            state.globeShowFleet
+              ? "bg-sky-500/20 border-sky-400/50 text-sky-200"
+              : "bg-white/5 border-white/15 text-slate-300 hover:border-white/35"
+          }`
+        : `hidden sm:inline-flex btn-tactile min-h-[36px] px-2.5 rounded-lg border text-[11px] font-mono font-semibold items-center ${
+            state.globeShowFleet
+              ? "bg-sky-500/20 border-sky-400/50 text-sky-200"
+              : "bg-slate-950/90 border-white/20 text-slate-300"
+          }`;
+      if (threeScenesModule) {
+        threeScenesModule.controlActiveMaritimeGlobe("toggle-fleet", state.globeShowFleet);
       }
     });
   });
+  root.querySelectorAll("[data-toggle-fullscreen]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sel = btn.dataset.toggleFullscreen;
+      const target = sel ? document.querySelector(sel) : null;
+      if (!target) return;
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+        } else if (target.requestFullscreen) {
+          await target.requestFullscreen();
+        } else {
+          showToast("Fullscreen mode is not supported in this browser window.", "info");
+        }
+      } catch {
+        showToast("Fullscreen request blocked by browser policy.", "info");
+      }
+    });
+  });
+  root.querySelector("#tracker-role-lens")?.addEventListener("change", (e) => setRole(e.target.value));
+
+  // Ports & Routes + 3D Maritime Globe + Cost & Insurance handlers
   root.querySelectorAll("[data-globe-route-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       readRouteIntelInputs(root);
@@ -4928,44 +6289,6 @@ function bindDynamicHandlers(root) {
     root.querySelector(sel)?.addEventListener("change", () => {
       readRouteIntelInputs(root);
       syncPortsGlobeUiInPlace(root, { flyTo: true });
-    });
-  });
-
-  root.querySelectorAll("[data-container-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const mode = btn.dataset.containerMode || "xray";
-      state.containerViewMode = mode;
-      if (threeScenesModule) threeScenesModule.controlActiveContainerTwin("mode", mode);
-      root.querySelectorAll("[data-container-mode]").forEach((b) => {
-        b.setAttribute("aria-pressed", String(b.dataset.containerMode === mode));
-      });
-      const modeTag = root.querySelector("#container-mode-badge");
-      if (modeTag) {
-        modeTag.textContent = mode === "solid" ? "Doors Closed" : mode === "vgm" ? "VGM Alert View" : "X-Ray Cutaway";
-      }
-    });
-  });
-  root.querySelectorAll("[data-container-ctrl]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (!threeScenesModule) return;
-      const action = btn.dataset.containerCtrl;
-      const res = threeScenesModule.controlActiveContainerTwin(action);
-      if (action === "toggle-pause" && typeof res === "boolean") {
-        btn.setAttribute("aria-pressed", String(res));
-        btn.textContent = res ? "Play" : "Pause";
-      }
-    });
-  });
-  root.querySelectorAll("[data-focus-container-3d]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.containerViewMode = "vgm";
-      if (threeScenesModule) threeScenesModule.controlActiveContainerTwin("mode", "vgm");
-      root.querySelectorAll("[data-container-mode]").forEach((b) => {
-        b.setAttribute("aria-pressed", String(b.dataset.containerMode === "vgm"));
-      });
-      const modeTag = root.querySelector("#container-mode-badge");
-      if (modeTag) modeTag.textContent = "VGM Alert View";
-      document.getElementById("tracker-container-card")?.scrollIntoView(scrollSmoothOpts());
     });
   });
 
@@ -5065,12 +6388,6 @@ function bindDynamicHandlers(root) {
   root.querySelectorAll("[data-logout-btn]").forEach((btn) => {
     btn.addEventListener("click", () => runLogout());
   });
-  root.querySelectorAll("[data-open-copilot]").forEach((btn) => {
-    btn.addEventListener("click", () => openCopilotDialog());
-  });
-  root.querySelectorAll("[data-ask-ai]").forEach((btn) => {
-    btn.addEventListener("click", () => openCopilotDialog(btn.dataset.askAi, { autoSend: true }));
-  });
   root.querySelectorAll("[data-savings-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.savingsFilter = btn.dataset.savingsFilter || "ALL";
@@ -5167,20 +6484,21 @@ function openAuthDialog(mode = "login", customSubtitle = null) {
 async function fetchAuthSession() {
   try {
     const res = await fetch("/api/auth/me", { credentials: "same-origin" });
-    if (!res.ok) return;
-    const data = await res.json();
-    state.auth.loaded = true;
-    state.auth.authenticated = Boolean(data.authenticated && data.user);
-    state.auth.user = data.user || null;
-    state.auth.savedCount = Number(data.saved_audits_count || 0);
-    if (state.auth.authenticated) {
-      applyUserPreferencesToUi(state.auth.user);
-      loadWorkspaceAudits();
+    if (res.ok) {
+      const data = await res.json();
+      state.auth.authenticated = Boolean(data.authenticated && data.user);
+      state.auth.user = data.user || null;
+      state.auth.savedCount = Number(data.saved_audits_count || 0);
+      if (state.auth.authenticated) {
+        applyUserPreferencesToUi(state.auth.user);
+        loadWorkspaceAudits();
+      }
     }
+  } catch { /* non-fatal */ } finally {
+    state.auth.loaded = true;
+    await fetchFleetShipments();
     syncChrome();
     render();
-  } catch {
-    state.auth.loaded = true;
   }
 }
 
@@ -5212,6 +6530,7 @@ async function completeAuthSuccess(data, welcomeToast) {
   document.getElementById("auth-dialog")?.close();
   showToast(welcomeToast, "success");
   await loadWorkspaceAudits();
+  await fetchFleetShipments();
   syncChrome();
   render();
 }
@@ -5312,6 +6631,10 @@ async function runLogout() {
     state.auth.user = null;
     state.auth.savedCount = 0;
     state.workspaceAudits = [];
+    state.fleet.shipments = [];
+    state.fleet.isPersisted = false;
+    state.fleet.activeId = null;
+    await fetchFleetShipments();
     showToast("Signed out cleanly. You are back in guest preview mode.", "info");
     syncChrome();
     render();
@@ -5445,7 +6768,11 @@ async function confirmDeleteUserAccount() {
     state.auth.user = null;
     state.auth.savedCount = 0;
     state.workspaceAudits = [];
-    showToast("Your account and all saved audits have been permanently deleted.", "info");
+    state.fleet.shipments = [];
+    state.fleet.isPersisted = false;
+    state.fleet.activeId = null;
+    await fetchFleetShipments();
+    showToast("Your account, saved audits, and fleet data have been permanently deleted.", "info");
     syncChrome();
     setRoute("/");
   } catch (err) {
@@ -5480,6 +6807,36 @@ function buildShipmentContextForCopilot() {
   if (!report || !eff) return null;
   const c = deriveCorridor(report);
   const liveDem = computeClientDemurrage(state.routeIntelForm);
+  const activeShp = getActiveFleetShipment();
+  if (activeShp && !activeShp.is_linked_sample) {
+    const wtDiff = Math.abs(Number(activeShp.pl_gross_kg || 0) - Number(activeShp.bl_gross_kg || 0));
+    return {
+      lc_number: String(activeShp.lc_number || activeShp.shipment_code || "").slice(0, 80),
+      origin_port: String(activeShp.origin_port || "").slice(0, 140),
+      destination_port: String(activeShp.dest_port || "").slice(0, 140),
+      incoterm: String(activeShp.incoterm || "CIF").slice(0, 24),
+      currency: "USD",
+      shipment_value: Number(activeShp.value_usd || 0),
+      hs_code: String(activeShp.hs_code || "").slice(0, 32),
+      audit_status: String(activeShp.status === "CLEARED" ? "CLEAR" : activeShp.status === "ACTION_REQUIRED" ? "REJECT_RISK" : "WARNING").slice(0, 32),
+      discrepancy_count: Math.min(50, Math.max(0, Number(activeShp.discrepancy_count || 0))),
+      total_exposure_usd: Number(activeShp.savings_usd || 0),
+      delay_days: Math.min(365, Math.max(0, Number(state.routeIntelForm.delay_days || 0))),
+      estimated_delay_cost_inr: Math.round(liveDem.totalInr),
+      discrepancies:
+        wtDiff > 0.5 || activeShp.risk_headline
+          ? [
+              {
+                id: "FLEET-WATCH",
+                severity: activeShp.status === "ACTION_REQUIRED" ? "HIGH" : "MEDIUM",
+                title: String(activeShp.risk_headline || "Active fleet shipment watch").slice(0, 180),
+                rule_ref: `Stage ${Number(activeShp.current_stage_idx || 0) + 1} · ${activeShp.shipment_code}`,
+                recommended_fix: "Review steps, risks, and cost savings in Fleet & Track before vessel gate-in.",
+              },
+            ]
+          : [],
+    };
+  }
   return {
     lc_number: String(c.lcNumber || "").slice(0, 80),
     origin_port: String(c.originRaw || "").slice(0, 140),
@@ -6033,6 +7390,10 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("auth-login-form")?.addEventListener("submit", submitLoginForm);
   document.getElementById("auth-register-form")?.addEventListener("submit", submitRegisterForm);
   document.getElementById("auth-demo-btn")?.addEventListener("click", runDemoLogin);
+  document.getElementById("add-shipment-form")?.addEventListener("submit", submitAddShipmentForm);
+  document.getElementById("add-shp-cancel")?.addEventListener("click", () => {
+    document.getElementById("add-shipment-dialog")?.close();
+  });
 
   document.getElementById("copilot-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -6109,6 +7470,16 @@ document.addEventListener("DOMContentLoaded", () => {
       openCommandPalette();
     }
   });
+  document.addEventListener("fullscreenchange", () => {
+    document.querySelectorAll("[data-toggle-fullscreen]").forEach((btn) => {
+      const sel = btn.dataset.toggleFullscreen;
+      const target = sel ? document.querySelector(sel) : null;
+      const active = Boolean(target && document.fullscreenElement === target);
+      btn.setAttribute("aria-pressed", String(active));
+      btn.textContent = active ? "Exit Fullscreen" : "Fullscreen";
+    });
+  });
+
   window.addEventListener("popstate", () => {
     state.route = normalizeRoute(window.location.pathname);
     if (state.route === "/rules") state.devTab = "rules";

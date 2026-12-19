@@ -87,7 +87,7 @@
       <!-- Center Navigation Links (5 Plain-English Customer Destinations) -->
       <nav aria-label="Primary Navigation" class="hidden lg:flex items-center gap-1 h-full">
         <a href="/" data-nav="/" class="top-nav-link">Overview</a>
-        <a href="/tracker" data-nav="/tracker" class="top-nav-link">Track</a>
+        <a href="/tracker" data-nav="/tracker" class="top-nav-link">Fleet &amp; Track</a>
         <a href="/workbench" data-nav="/workbench" class="top-nav-link">
           <span>Document Audit</span>
           <span id="nav-audit-badge" class="ml-1.5 px-1.5 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums bg-red-100 text-red-700 hidden">0</span>
@@ -162,7 +162,7 @@
       </div>
       <nav aria-label="Footer Navigation" class="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-slate-300">
         <a href="/" data-nav="/" class="hover:text-white transition-colors">Overview</a>
-        <a href="/tracker" data-nav="/tracker" class="hover:text-white transition-colors">Track Shipment</a>
+        <a href="/tracker" data-nav="/tracker" class="hover:text-white transition-colors">Fleet &amp; Track</a>
         <a href="/workbench" data-nav="/workbench" class="hover:text-white transition-colors">Document Audit</a>
         <a href="/ports" data-nav="/ports" class="hover:text-white transition-colors">Ports &amp; Routes</a>
         <a href="/savings" data-nav="/savings" class="hover:text-white transition-colors">Cost Savings</a>
@@ -257,7 +257,7 @@
     <div id="mobile-auth-slot" class="p-4 border-b border-hairline bg-mist/60"></div>
     <nav aria-label="Mobile navigation" class="p-3 space-y-1 flex-1 overflow-y-auto">
       <a href="/" data-nav="/" class="mobile-nav-link">Overview</a>
-      <a href="/tracker" data-nav="/tracker" class="mobile-nav-link">Track Shipment</a>
+      <a href="/tracker" data-nav="/tracker" class="mobile-nav-link">Fleet &amp; Track</a>
       <a href="/workbench" data-nav="/workbench" class="mobile-nav-link">Document Audit</a>
       <a href="/ports" data-nav="/ports" class="mobile-nav-link">Ports &amp; Routes</a>
       <a href="/savings" data-nav="/savings" class="mobile-nav-link">Cost Savings &amp; Insurance</a>
@@ -554,6 +554,116 @@
         <button type="button" id="confirm-delete-account-btn" class="btn-tactile min-h-[44px] px-4 rounded-lg bg-red-700 hover:bg-red-800 text-white font-semibold">Yes, Delete My Account</button>
       </div>
     </div>
+  </dialog>
+
+  <!-- Native Add Fleet Shipment Dialog (Multi-Cargo Monthly Fleet Management) -->
+  <dialog id="add-shipment-dialog" class="auth-dialog" closedby="any" aria-labelledby="add-shp-title">
+    <div class="p-5 border-b border-hairline flex items-start justify-between gap-3">
+      <div>
+        <h2 id="add-shp-title" class="font-display font-bold text-lg text-ocean-navy">Add Shipment to Fleet</h2>
+        <p class="text-xs text-slate-600 mt-0.5">Track another outbound export or inbound supplier container alongside your active fleet.</p>
+      </div>
+      <form method="dialog">
+        <button type="submit" aria-label="Close add shipment dialog" class="min-w-[44px] min-h-[44px] -mr-1 -mt-1 inline-flex items-center justify-center rounded-lg border border-hairline text-ocean-navy text-lg hover:bg-mist">&times;</button>
+      </form>
+    </div>
+    <form id="add-shipment-form" class="p-5 space-y-3.5 overflow-y-auto flex-1 text-xs">
+      <div id="add-shp-error" role="alert" class="hidden p-3 rounded-lg border border-red-200 bg-red-50 text-red-900"></div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Fleet Direction</span>
+          <select id="shp-direction" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs">
+            <option value="outbound">Outbound Export (Seller)</option>
+            <option value="inbound">Inbound Purchase Order (Buyer)</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Current Stage</span>
+          <select id="shp-stage" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs">
+            <option value="0">1. Contract &amp; LC Opened</option>
+            <option value="1" selected>2. Factory Dispatch &amp; Packing</option>
+            <option value="2">3. Origin Indian Customs (ICEGATE)</option>
+            <option value="3">4. Origin Port Gate-In &amp; B/L</option>
+            <option value="4">5. Ocean Transit</option>
+            <option value="5">6. Destination Port Arrival</option>
+            <option value="6">7. Bank Settlement &amp; RBI EDPMS</option>
+          </select>
+        </label>
+      </div>
+      <label class="space-y-1 block">
+        <span class="font-medium text-slate-700 block">Cargo Description</span>
+        <input id="shp-cargo" type="text" required placeholder="e.g., Stainless Steel Hydraulic Flanges (Grade 316L)" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+      </label>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Buyer / Supplier Name</span>
+          <input id="shp-counterparty" type="text" required placeholder="e.g., Bosch Rexroth GmbH" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+        </label>
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Factory / Origin Plant</span>
+          <input id="shp-factory" type="text" required value="Chakan MIDC, Pune" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+        </label>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Origin Port</span>
+          <select id="shp-origin" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs">
+            <option value="INNSA">Nhava Sheva (INNSA), India</option>
+            <option value="INMUN">Mundra (INMUN), India</option>
+            <option value="INMAA">Chennai (INMAA), India</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Destination Port</span>
+          <select id="shp-dest" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs">
+            <option value="NLRTM">Rotterdam (NLRTM), Netherlands</option>
+            <option value="DEHAM">Hamburg (DEHAM), Germany</option>
+            <option value="USNYC">New York (USNYC), USA</option>
+            <option value="AEDXB">Jebel Ali (AEDXB), UAE</option>
+            <option value="SGSIN">Singapore (SGSIN), Singapore</option>
+          </select>
+        </label>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Value (USD)</span>
+          <input id="shp-value" type="number" min="1" step="0.01" required value="125000" class="w-full h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
+        </label>
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Crates / Pkgs</span>
+          <input id="shp-packages" type="number" min="1" max="50000" step="1" required value="24" class="w-full h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
+        </label>
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Gross Weight (kg)</span>
+          <input id="shp-weight" type="number" min="1" step="0.1" required value="4200" class="w-full h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
+        </label>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Container No.</span>
+          <input id="shp-container" type="text" minlength="4" maxlength="32" required value="MSKU 918442 7" class="w-full h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 font-mono text-base sm:text-xs" />
+        </label>
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">Incoterm</span>
+          <select id="shp-incoterm" class="w-full h-[44px] py-0 px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs">
+            <option value="CIF">CIF</option>
+            <option value="FOB">FOB</option>
+            <option value="CFR">CFR</option>
+            <option value="FCA">FCA</option>
+            <option value="EXW">EXW</option>
+            <option value="DDP">DDP</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="font-medium text-slate-700 block">8-Digit HS Code</span>
+          <input id="shp-hs" type="text" minlength="4" maxlength="24" required value="8483.10.99" class="w-full h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 font-mono text-base sm:text-xs" />
+        </label>
+      </div>
+      <div class="pt-2 flex flex-wrap justify-end gap-2">
+        <button type="button" id="add-shp-cancel" class="btn-tactile min-h-[44px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy font-semibold">Cancel</button>
+        <button type="submit" id="add-shp-submit" class="btn-tactile min-h-[44px] px-5 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold">Add to Fleet</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Native Command Palette Dialog (Ctrl+K / Cmd+K) -->

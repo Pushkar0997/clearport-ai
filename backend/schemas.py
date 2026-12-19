@@ -583,12 +583,13 @@ class SavedAuditDetail(SavedAuditSummary):
 
 
 class WorkspaceExportResponse(BaseModel):
-    """DPDP Act 2023 / GDPR-aligned portable export of a signed-in user's profile and audits."""
+    """DPDP Act 2023 / GDPR-aligned portable export of a signed-in user's profile, audits & fleet."""
 
     exported_at_utc: str
     privacy_notice: str
     profile: UserProfile
     saved_audits: list[SavedAuditDetail] = Field(default_factory=list)
+    fleet_shipments: list[FleetShipment] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -669,3 +670,100 @@ class CopilotChatResponse(BaseModel):
     model_used: str
     grounded_live: bool = False
     processing_ms: int = Field(ge=0)
+
+
+# ---------------------------------------------------------------------------
+# Multi-Shipment Fleet Management Schemas (GET/POST/PATCH/DELETE /api/fleet/*)
+# ---------------------------------------------------------------------------
+
+FleetStatus = Literal["ACTION_REQUIRED", "IN_TRANSIT", "CLEARED"]
+FleetDirection = Literal["outbound", "inbound"]
+
+
+class FleetShipment(BaseModel):
+    """Single tracked ocean shipment in a Seller's outbound export or Buyer's inbound order fleet."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    shipment_code: str = Field(min_length=2, max_length=40)
+    direction: FleetDirection = "outbound"
+    cargo_title: str = Field(min_length=2, max_length=160)
+    counterparty: str = Field(min_length=2, max_length=140)
+    factory_location: str = Field(min_length=2, max_length=140)
+    origin_port: str = Field(min_length=2, max_length=120)
+    origin_code: str = Field(min_length=3, max_length=10)
+    dest_port: str = Field(min_length=2, max_length=120)
+    dest_code: str = Field(min_length=3, max_length=10)
+    corridor_id: str = Field(min_length=3, max_length=32)
+    container_number: str = Field(min_length=4, max_length=32)
+    vessel_name: str = Field(min_length=2, max_length=100)
+    lc_number: str = Field(min_length=2, max_length=80)
+    incoterm: IncotermCode = "CIF"
+    hs_code: str = Field(min_length=4, max_length=24)
+    value_usd: JsonDecimal = Field(ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
+    packages: int = Field(ge=1, le=100000)
+    pl_gross_kg: JsonDecimal = Field(ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
+    bl_gross_kg: JsonDecimal = Field(ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
+    current_stage_idx: int = Field(ge=0, le=6)
+    status: FleetStatus = "IN_TRANSIT"
+    readiness_pct: int = Field(ge=0, le=100)
+    savings_usd: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    discrepancy_count: int = Field(ge=0, le=50)
+    etd_date: str = Field(min_length=4, max_length=24)
+    eta_date: str = Field(min_length=4, max_length=24)
+    risk_headline: str = Field(default="", max_length=220)
+    is_linked_sample: bool = False
+    created_at_utc: str
+
+
+class FleetShipmentCreateRequest(BaseModel):
+    """Create a new tracked shipment in the signed-in user's multi-container fleet."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    direction: FleetDirection = "outbound"
+    cargo_title: str = Field(min_length=2, max_length=160)
+    counterparty: str = Field(min_length=2, max_length=140)
+    factory_location: str = Field(default="Chakan MIDC, Pune", min_length=2, max_length=140)
+    origin_code: Literal["INNSA", "INMUN", "INMAA"] = "INNSA"
+    dest_code: Literal["NLRTM", "DEHAM", "USNYC", "AEDXB", "SGSIN"] = "NLRTM"
+    container_number: str = Field(default="MSKU 918442 7", min_length=4, max_length=32)
+    vessel_name: str = Field(default="MV Maersk Horizon", min_length=2, max_length=100)
+    lc_number: str = Field(default="LC-2026-NEW", min_length=2, max_length=80)
+    incoterm: IncotermCode = "CIF"
+    hs_code: str = Field(default="8483.10.99", min_length=4, max_length=24)
+    value_usd: JsonDecimal = Field(default=Decimal("125000.00"), ge=Decimal("1"), le=MAX_TRADE_DECIMAL)
+    packages: int = Field(default=24, ge=1, le=50000)
+    pl_gross_kg: JsonDecimal = Field(default=Decimal("4200.00"), ge=Decimal("1"), le=MAX_TRADE_DECIMAL)
+    bl_gross_kg: Optional[JsonDecimal] = Field(default=None, ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
+    current_stage_idx: int = Field(default=1, ge=0, le=6)
+    etd_date: str = Field(default="2026-12-26", min_length=4, max_length=24)
+    eta_date: str = Field(default="2027-01-17", min_length=4, max_length=24)
+
+
+class FleetShipmentUpdateRequest(BaseModel):
+    """Update a tracked shipment's lifecycle stage, status, readiness, or verified B/L weight."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    current_stage_idx: Optional[int] = Field(default=None, ge=0, le=6)
+    status: Optional[FleetStatus] = None
+    readiness_pct: Optional[int] = Field(default=None, ge=0, le=100)
+    bl_gross_kg: Optional[JsonDecimal] = Field(default=None, ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
+    discrepancy_count: Optional[int] = Field(default=None, ge=0, le=50)
+    risk_headline: Optional[str] = Field(default=None, max_length=220)
+
+
+class FleetSummaryResponse(BaseModel):
+    """Monthly multi-shipment fleet aggregates + ordered shipment list."""
+
+    total_shipments: int = Field(ge=0)
+    action_required_count: int = Field(ge=0)
+    in_transit_count: int = Field(ge=0)
+    cleared_count: int = Field(ge=0)
+    total_value_usd: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    total_savings_usd: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    avg_readiness_pct: int = Field(ge=0, le=100)
+    is_persisted: bool = False
+    shipments: list[FleetShipment] = Field(default_factory=list)

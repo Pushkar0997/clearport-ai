@@ -6,9 +6,9 @@
  */
 
 export const MARITIME_PORTS = {
-  INNSA: { code: "INNSA", name: "Nhava Sheva (JNPT)", city: "Mumbai, India", label: "Nhava Sheva (INNSA), India", lat: 18.95, lon: 72.95, role: "origin" },
-  INMUN: { code: "INMUN", name: "Mundra Port", city: "Gujarat, India", label: "Mundra (INMUN), India", lat: 22.74, lon: 69.71, role: "origin" },
-  INMAA: { code: "INMAA", name: "Chennai Port", city: "Tamil Nadu, India", label: "Chennai (INMAA), India", lat: 13.09, lon: 80.29, role: "origin" },
+  INNSA: { code: "INNSA", name: "Nhava Sheva (JNPT)", city: "Mumbai, India", label: "Nhava Sheva (INNSA), India", lat: 18.95, lon: 72.95, factoryName: "Chakan MIDC, Pune", factoryLat: 18.76, factoryLon: 73.86, role: "origin" },
+  INMUN: { code: "INMUN", name: "Mundra Port", city: "Gujarat, India", label: "Mundra (INMUN), India", lat: 22.74, lon: 69.71, factoryName: "Sanand / Rajkot Hub", factoryLat: 22.98, factoryLon: 72.37, role: "origin" },
+  INMAA: { code: "INMAA", name: "Chennai Port", city: "Tamil Nadu, India", label: "Chennai (INMAA), India", lat: 13.09, lon: 80.29, factoryName: "Oragadam Auto Corridor", factoryLat: 12.83, factoryLon: 79.96, role: "origin" },
   NLRTM: { code: "NLRTM", name: "Port of Rotterdam", city: "Netherlands", label: "Rotterdam (NLRTM), Netherlands", lat: 51.92, lon: 4.48, role: "dest" },
   DEHAM: { code: "DEHAM", name: "Port of Hamburg", city: "Germany", label: "Hamburg (DEHAM), Germany", lat: 53.55, lon: 9.99, role: "dest" },
   USNYC: { code: "USNYC", name: "Port of NY / NJ", city: "United States", label: "New York (USNYC), USA", lat: 40.67, lon: -74.04, role: "dest" },
@@ -44,6 +44,33 @@ export const TRADE_CORRIDORS = {
       [18.95, 72.95], [7.0, 62.5], [-8.0, 50.0], [-24.5, 38.5],
       [-35.4, 19.2], [-22.0, 7.0], [-2.0, -9.0], [16.0, -18.5],
       [34.5, -11.5], [46.5, -6.8], [51.92, 4.48],
+    ],
+  },
+  "INMUN-DEHAM": {
+    id: "INMUN-DEHAM",
+    label: "Mundra → Hamburg",
+    origin: "INMUN",
+    dest: "DEHAM",
+    focusLat: 24,
+    focusLon: 40,
+    rerouteFocusLat: -4,
+    rerouteFocusLon: 24,
+    primaryLabel: "Suez / North Sea Lane",
+    primaryDays: 22,
+    primaryNm: "6,620 nm",
+    rerouteLabel: "Cape of Good Hope",
+    rerouteDays: 34,
+    rerouteNm: "11,120 nm",
+    rerouteDeltaDays: 12,
+    primaryWaypoints: [
+      [22.74, 69.71], [19.2, 62.5], [14.5, 53.0], [12.6, 44.3],
+      [21.0, 38.5], [29.9, 32.55], [34.5, 22.0], [36.0, -5.6],
+      [44.5, -9.5], [51.8, 2.5], [53.55, 9.99],
+    ],
+    rerouteWaypoints: [
+      [22.74, 69.71], [11.0, 62.0], [-8.5, 49.5], [-25.0, 37.5],
+      [-35.5, 19.0], [-18.0, 5.0], [4.0, -12.5], [22.0, -18.0],
+      [38.0, -11.0], [51.2, 2.0], [53.55, 9.99],
     ],
   },
   "INMAA-DEHAM": {
@@ -148,6 +175,29 @@ export const TRADE_CORRIDORS = {
       [-6.1, 105.6], [-1.5, 105.2], [1.26, 103.82],
     ],
   },
+  "INMAA-SGSIN": {
+    id: "INMAA-SGSIN",
+    label: "Chennai → Singapore",
+    origin: "INMAA",
+    dest: "SGSIN",
+    focusLat: 8,
+    focusLon: 92,
+    rerouteFocusLat: 2,
+    rerouteFocusLon: 96,
+    primaryLabel: "Bay of Bengal / Malacca Express",
+    primaryDays: 6,
+    primaryNm: "1,580 nm",
+    rerouteLabel: "Andaman / Sunda Bypass",
+    rerouteDays: 10,
+    rerouteNm: "2,240 nm",
+    rerouteDeltaDays: 4,
+    primaryWaypoints: [
+      [13.09, 80.29], [10.2, 86.5], [6.4, 94.2], [4.0, 99.5], [1.26, 103.82],
+    ],
+    rerouteWaypoints: [
+      [13.09, 80.29], [7.0, 85.0], [-1.5, 93.5], [-6.1, 105.6], [-1.5, 105.2], [1.26, 103.82],
+    ],
+  },
 };
 
 export function matchPortCode(rawStr, fallbackCode) {
@@ -169,15 +219,15 @@ export function resolveCorridorKey(originStr, destStr) {
   const exact = `${o}-${d}`;
   if (TRADE_CORRIDORS[exact]) return exact;
   if (d === "USNYC") return "INMUN-USNYC";
-  if (d === "DEHAM") return "INMAA-DEHAM";
+  if (d === "DEHAM") return o === "INMAA" ? "INMAA-DEHAM" : "INMUN-DEHAM";
   if (d === "AEDXB") return "INNSA-AEDXB";
-  if (d === "SGSIN") return "INNSA-SGSIN";
+  if (d === "SGSIN") return o === "INMAA" ? "INMAA-SGSIN" : "INNSA-SGSIN";
   return "INNSA-NLRTM";
 }
 
 /**
  * Build a live corridor descriptor honoring any custom origin/destination port selection
- * (e.g., clicking Mundra `INMUN` while destination is `NLRTM` dynamically anchors the arc at Mundra).
+ * while rounding Sri Lanka cleanly whenever mixing East-coast (`INMAA`) and West-bound lanes.
  */
 export function resolveActiveCorridor(originStr, destStr) {
   const baseKey = resolveCorridorKey(originStr, destStr);
@@ -190,9 +240,16 @@ export function resolveActiveCorridor(originStr, destStr) {
   const dPort = MARITIME_PORTS[destCode] || MARITIME_PORTS[base.dest];
   const primaryWaypoints = base.primaryWaypoints.map((pt) => [...pt]);
   const rerouteWaypoints = base.rerouteWaypoints.map((pt) => [...pt]);
-  primaryWaypoints[0] = [oPort.lat, oPort.lon];
+
+  // Prevent overland crossing when East-coast Chennai routes via a West-coast base corridor
+  if (originCode === "INMAA" && base.origin !== "INMAA" && dPort.code !== "SGSIN") {
+    primaryWaypoints.splice(0, 1, [oPort.lat, oPort.lon], [5.8, 80.5], [10.0, 68.0]);
+    rerouteWaypoints.splice(0, 1, [oPort.lat, oPort.lon], [4.5, 79.5]);
+  } else {
+    primaryWaypoints[0] = [oPort.lat, oPort.lon];
+    rerouteWaypoints[0] = [oPort.lat, oPort.lon];
+  }
   primaryWaypoints[primaryWaypoints.length - 1] = [dPort.lat, dPort.lon];
-  rerouteWaypoints[0] = [oPort.lat, oPort.lon];
   rerouteWaypoints[rerouteWaypoints.length - 1] = [dPort.lat, dPort.lon];
 
   return {
