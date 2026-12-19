@@ -19,6 +19,40 @@
  *   6. `/developers` — Discreet engineering hub (plus direct /rules, /documents, /api-console routes)
  */
 
+import {
+  MARITIME_PORTS,
+  TRADE_CORRIDORS,
+  resolveActiveCorridor,
+} from "/corridors.js";
+
+// Lazy-loaded Three.js module cache (0 KB WebGL downloaded on non-3D routes).
+let threeScenesModule = null;
+let threeScenesPromise = null;
+let threeMountSeq = 0;
+
+function loadThreeScenes() {
+  if (threeScenesModule) return Promise.resolve(threeScenesModule);
+  if (!threeScenesPromise) {
+    threeScenesPromise = import("/three-scenes.js")
+      .then((mod) => {
+        threeScenesModule = mod;
+        return mod;
+      })
+      .catch((err) => {
+        threeScenesPromise = null;
+        throw err;
+      });
+  }
+  return threeScenesPromise;
+}
+
+function teardownThreeScenesIfLoaded() {
+  threeMountSeq++;
+  if (threeScenesModule) {
+    threeScenesModule.unmountAllThreeScenes();
+  }
+}
+
 const HISTORY_STORAGE_KEY = "clearport_audit_history_v3";
 const STAGE_CHECKS_STORAGE_KEY = "clearport_stage_checks_v1";
 const FX_INR_PER_USD = 86.5;
@@ -157,6 +191,8 @@ const state = {
   profileSaving: false,
   savingWorkspaceAudit: false,
   savingsFilter: "ALL",
+  globeRouteMode: "primary", // primary | reroute
+  containerViewMode: "xray", // xray | solid | vgm
   copilot: {
     messages: [],
     attachments: [],
@@ -2128,7 +2164,7 @@ function viewOverview() {
                       ${state.routeIntelResult ? `${escapeHtml(state.routeIntelResult.overall_risk_level)} Corridor Risk` : `${escapeHtml(c.midpointLabel)} & Port Status`}
                     </span>
                     <span class="text-xs text-amber-900">
-                      ${state.routeIntelResult ? `${state.routeIntelResult.disruption_alerts.length} live alerts found` : `Check live ${escapeHtml(c.originShort)} & ${escapeHtml(c.destShort)} delays`}
+                      ${state.routeIntelResult ? `${state.routeIntelResult.disruption_alerts.length} live alerts found` : `Open 3D Globe & live ${escapeHtml(c.originShort)} delays`}
                     </span>
                   </div>
                 </a>
@@ -2407,6 +2443,11 @@ function viewTracker() {
   const activeRole = VALID_ROLES.has(state.role) ? state.role : "seller";
   const allExpanded = stages.every((_, i) => state.expandedStages.has(i));
   const evals = report.rule_evaluations || [];
+  const plGrossKg = Number(report.extracted_bundle?.packing_list?.gross_weight_kg ?? c.grossWeightKg ?? 4820);
+  const blGrossKg = Number(report.extracted_bundle?.bill_of_lading?.gross_weight_kg ?? plGrossKg);
+  const hasWeightBlocker = eff.active.some((d) => d.id === "UCP-006A" || d.id === "UCP-006C");
+  const weightDeltaKg = hasWeightBlocker ? Math.abs(plGrossKg - blGrossKg) : 0;
+  const rfidSealed = isManualStepDone(c.lcNumber, "s2_eseal", false);
   const regGroups = [
     ["ICC UCP 600 & ISBP 821", evals.filter((e) => e.category === "UCP 600" || e.category === "ISBP 821" || e.category === "Completeness")],
     ["Incoterms 2020", evals.filter((e) => e.category === "Incoterms 2020")],
@@ -2664,6 +2705,11 @@ function viewTracker() {
                         <button type="button" data-ask-ai="${escapeHtml(stageAiPrompt)}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-ocean-navy hover:text-white text-ocean-navy text-xs font-semibold">
                           Ask AI About Stage ${st.stageNum}
                         </button>
+                        ${
+                          st.stageNum === 2
+                            ? `<button type="button" data-focus-container-3d class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-brand-border bg-brand-soft hover:bg-brand hover:text-white text-brand text-xs font-semibold">Inspect 3D Container Cutaway</button>`
+                            : ""
+                        }
                       </div>
                     </div>
                   </div>
@@ -2672,8 +2718,87 @@ function viewTracker() {
             .join("")}
         </section>
 
-        <!-- Right Command Rail (Deep Ocean Corridor Map + 22-Rule Compliance Score + Savings + AI Copilot) -->
+        <!-- Right Command Rail (3D ISO Container VGM Twin + Corridor Map + 22-Rule Compliance + Savings + AI Copilot) -->
         <aside class="lg:col-span-4 space-y-5">
+          <!-- Interactive Three.js 3D 40ft ISO Container & SOLAS VGM Cargo Twin -->
+          <div id="tracker-container-card" class="rounded-xl bg-ocean-navy text-white p-5 space-y-3.5">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <h2 class="font-display font-bold text-base">3D Container &amp; SOLAS VGM Twin</h2>
+                <p class="text-xs text-slate-300 mt-0.5">${c.packages} ISPM-15 crates &middot; 40&prime; High-Cube ISO</p>
+              </div>
+              <span class="px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold shrink-0 ${
+                weightDeltaKg > 0.5 ? "bg-red-500/20 border border-red-400/50 text-red-200" : "bg-emerald-500/20 border border-emerald-400/50 text-emerald-200"
+              }">
+                ${weightDeltaKg > 0.5 ? `Δ ${weightDeltaKg.toFixed(0)} kg` : "VGM Clear"}
+              </span>
+            </div>
+
+            <div class="three-stage-viewport h-[215px] sm:h-[235px] w-full">
+              <div id="tracker-container-canvas" tabindex="0" role="region" aria-label="Interactive 3D 40-foot ISO container cargo twin. Use pointer drag or arrow keys to rotate." class="w-full h-full"></div>
+              <div class="pointer-events-none absolute top-2 left-2 flex items-center gap-1.5">
+                <span class="px-2 py-0.5 rounded bg-ocean-deep/85 border border-white/15 text-[10px] font-mono text-slate-200">
+                  Drag or arrows
+                </span>
+              </div>
+              <div class="absolute top-2 right-2 flex items-center gap-1">
+                <button type="button" data-container-ctrl="toggle-pause" aria-pressed="false" aria-label="Pause or resume container rotation" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[34px] px-2 rounded bg-ocean-deep/85 hover:bg-brand border border-white/20 text-[10px] font-mono text-white">
+                  Pause
+                </button>
+                <button type="button" data-container-ctrl="reset" title="Reset 3D camera" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[34px] px-2 rounded bg-ocean-deep/85 hover:bg-brand border border-white/20 text-[10px] font-mono text-white">
+                  Reset
+                </button>
+              </div>
+              <div class="pointer-events-none absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 text-[10px] font-mono">
+                <span class="px-2 py-0.5 rounded bg-ocean-deep/85 border border-white/15 ${rfidSealed ? "text-emerald-300" : "text-amber-300"}">
+                  RFID Seal: ${rfidSealed ? "LOCKED" : "PENDING"}
+                </span>
+                <span id="container-mode-badge" class="px-2 py-0.5 rounded bg-ocean-deep/85 border border-white/15 text-sky-200">
+                  ${state.containerViewMode === "solid" ? "Doors Closed" : state.containerViewMode === "vgm" ? "VGM Alert View" : "X-Ray Cutaway"}
+                </span>
+              </div>
+            </div>
+
+            <div role="group" aria-label="3D Container inspection mode" class="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-ocean-deep/90 border border-white/10">
+              ${[
+                ["xray", "X-Ray Crates"],
+                ["solid", "RFID Seal"],
+                ["vgm", "VGM Diff"],
+              ]
+                .map(
+                  ([modeKey, modeLbl]) => `
+                <button type="button" data-container-mode="${modeKey}" aria-pressed="${state.containerViewMode === modeKey}" class="three-mode-tab btn-tactile min-h-[44px] sm:min-h-[36px] rounded-md text-[11px] font-semibold">
+                  ${modeLbl}
+                </button>`
+                )
+                .join("")}
+            </div>
+
+            <div class="grid grid-cols-3 gap-2 text-xs">
+              <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+                <span class="text-[10px] text-slate-400 block">Packing List</span>
+                <span class="font-mono font-semibold text-white tabular-nums">${plGrossKg.toLocaleString("en-US")} kg</span>
+              </div>
+              <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
+                <span class="text-[10px] text-slate-400 block">Bill of Lading</span>
+                <span class="font-mono font-semibold text-white tabular-nums">${blGrossKg.toLocaleString("en-US")} kg</span>
+              </div>
+              <div class="p-2.5 rounded-lg ${weightDeltaKg > 0.5 ? "bg-red-500/15 border-red-400/40" : "bg-emerald-500/15 border-emerald-400/40"} border">
+                <span class="text-[10px] ${weightDeltaKg > 0.5 ? "text-red-200" : "text-emerald-200"} block">SOLAS Delta</span>
+                <span class="font-mono font-semibold tabular-nums ${weightDeltaKg > 0.5 ? "text-red-100" : "text-emerald-100"}">${weightDeltaKg > 0.5 ? `${weightDeltaKg.toFixed(0)} kg` : "0.0 kg"}</span>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              ${
+                hasWeightBlocker
+                  ? `<button type="button" data-fix-inline="UCP-006A" class="btn-tactile flex-1 min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Fix ${weightDeltaKg.toFixed(0)} kg Weight Inline</button>
+                     <a href="/ports" data-nav="/ports" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center">3D Globe</a>`
+                  : `<a href="/ports" data-nav="/ports" class="btn-tactile w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold inline-flex items-center justify-center">Open 3D Sea Route Globe</a>`
+              }
+            </div>
+          </div>
+
           <!-- Dark Deep-Ocean-Navy Live Corridor Telemetry Card -->
           <div class="rounded-xl bg-ocean-navy text-white p-5 space-y-4">
             <div class="flex items-start justify-between gap-2">
@@ -2682,7 +2807,7 @@ function viewTracker() {
                 <p class="text-xs text-slate-300 mt-0.5">${escapeHtml(c.originCode)} to ${escapeHtml(c.destCode)} via ${escapeHtml(c.midpointLabel)}</p>
               </div>
               <a href="/ports" data-nav="/ports" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center shrink-0">
-                Port Intel
+                3D Sea Route
               </a>
             </div>
             <div class="rounded-lg bg-ocean-deep/80 border border-white/10 p-2.5">
@@ -3286,21 +3411,130 @@ function viewPorts() {
   const rf = state.routeIntelForm;
   const liveDem = computeClientDemurrage(rf);
   const rr = state.routeIntelResult;
+  const cor = resolveActiveCorridor(rf.origin_port, rf.destination_port);
+  const activeLaneId = `${cor.origin}-${cor.dest}`;
+  const isReroute = state.globeRouteMode === "reroute";
 
   return `
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
       <section class="photo-corridor-vessel rounded-xl text-white p-6 sm:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div class="space-y-2 max-w-2xl">
           <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl leading-tight">
-            Live Ports, Ocean Routes &amp; Demurrage Calculator
+            Live Ports, 3D Ocean Routes &amp; Demurrage Calculator
           </h1>
           <p class="text-sm text-slate-200 leading-relaxed">
-            Check real-time Red Sea, Suez Canal, and port congestion conditions, calculate exact port storage and delay costs, and generate a proactive buyer &amp; bank notice.
+            Explore global shipping corridors on the interactive 3D Maritime Globe, simulate Suez vs. Cape reroutes, calculate exact port storage &amp; detention costs, and pull live public maritime bulletins.
           </p>
         </div>
         <button type="button" id="ti-sync-active" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold shrink-0">
           Sync From Active Shipment
         </button>
+      </section>
+
+      <!-- Interactive Three.js 3D Maritime Trade Corridor Globe Command Deck -->
+      <section class="rounded-xl bg-ocean-navy text-white p-4 sm:p-5 border border-slate-800 shadow-lg">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+          <!-- 3D WebGL Globe Stage -->
+          <div class="lg:col-span-8 flex flex-col">
+            <div class="three-stage-viewport h-[340px] sm:h-[420px] w-full flex-1">
+              <div id="ports-globe-canvas" tabindex="0" role="region" aria-label="Interactive 3D maritime trade corridor globe. Use pointer drag or arrow keys to rotate." class="w-full h-full"></div>
+
+              <!-- Top-Left Active Corridor HUD -->
+              <div class="pointer-events-none absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5 max-w-[58%] sm:max-w-[66%]">
+                <span id="globe-corridor-pill" class="px-2.5 py-1 rounded-full bg-ocean-deep/90 border border-sky-400/35 text-[11px] font-mono font-semibold text-white">
+                  ${escapeHtml(cor.origin)} &rarr; ${escapeHtml(cor.dest)}
+                </span>
+                <span id="globe-lane-pill" class="hidden sm:inline-flex px-2.5 py-1 rounded-full bg-ocean-deep/90 border ${
+                  isReroute ? "border-amber-400/50 text-amber-200" : "border-sky-400/35 text-sky-200"
+                } text-[11px] font-medium">
+                  ${escapeHtml(isReroute ? cor.rerouteLabel : cor.primaryLabel)}
+                </span>
+              </div>
+
+              <!-- Top-Right Tactile Camera Controls (>=44px mobile touch targets) -->
+              <div class="absolute top-2.5 right-2.5 flex items-center gap-1">
+                <button type="button" data-globe-ctrl="toggle-pause" aria-pressed="false" aria-label="Pause or resume globe rotation" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2 rounded-lg bg-ocean-deep/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Pause</button>
+                <button type="button" data-globe-ctrl="zoom-in" aria-label="Zoom in 3D globe" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-ocean-deep/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">+</button>
+                <button type="button" data-globe-ctrl="zoom-out" aria-label="Zoom out 3D globe" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-ocean-deep/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">&minus;</button>
+                <button type="button" data-globe-ctrl="reset" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2.5 rounded-lg bg-ocean-deep/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Reset</button>
+              </div>
+
+              <!-- Bottom Legend Bar -->
+              <div class="pointer-events-none absolute bottom-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div class="flex flex-wrap items-center gap-3 px-2.5 py-1.5 rounded-lg bg-ocean-deep/85 border border-white/10">
+                  <span class="inline-flex items-center gap-1.5 text-sky-200"><span class="w-2.5 h-0.5 rounded bg-sky-400"></span>Primary Lane</span>
+                  <span class="inline-flex items-center gap-1.5 text-amber-200"><span class="w-2.5 h-0.5 rounded bg-amber-400"></span>Reroute / Alert</span>
+                </div>
+                <span class="hidden sm:inline-block px-2.5 py-1 rounded-lg bg-ocean-deep/85 border border-white/10 text-slate-300 font-mono text-[10px]">
+                  Drag or arrows &middot; Click any port pin
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right 3D Corridor Controls & Two-Way Route Switcher -->
+          <div class="lg:col-span-4 flex flex-col justify-between gap-4 bg-ocean-deep/70 rounded-xl p-4 sm:p-5 border border-white/10">
+            <div class="space-y-4">
+              <div>
+                <h2 class="font-display font-bold text-base text-white">Interactive 3D Corridor Control</h2>
+                <p class="text-xs text-slate-300 mt-0.5">Switch lanes or simulate a reroute to update the 3D vessel path and demurrage model live.</p>
+              </div>
+
+              <!-- Primary vs Reroute Switcher -->
+              <div class="space-y-2">
+                <span class="text-[11px] font-semibold text-slate-300 block">Active Sea Routing</span>
+                <div class="grid grid-cols-1 gap-2">
+                  <button type="button" data-globe-route-mode="primary" aria-pressed="${!isReroute}" class="btn-tactile text-left p-3 rounded-lg border transition-colors ${
+                    !isReroute ? "bg-brand/25 border-sky-400 text-white" : "bg-white/5 border-white/10 text-slate-300 hover:border-white/30"
+                  }">
+                    <div class="flex items-center justify-between gap-2 text-xs font-semibold">
+                      <span id="globe-primary-lbl">${escapeHtml(cor.primaryLabel)}</span>
+                      <span id="globe-primary-days" class="font-mono text-sky-300 tabular-nums">${cor.primaryDays}d</span>
+                    </div>
+                    <span id="globe-primary-nm" class="text-[11px] text-slate-300 font-mono block mt-0.5">${escapeHtml(cor.primaryNm)} &middot; Standard routing</span>
+                  </button>
+
+                  <button type="button" data-globe-route-mode="reroute" aria-pressed="${isReroute}" class="btn-tactile text-left p-3 rounded-lg border transition-colors ${
+                    isReroute ? "bg-amber-600/25 border-amber-400 text-white" : "bg-white/5 border-white/10 text-slate-300 hover:border-white/30"
+                  }">
+                    <div class="flex items-center justify-between gap-2 text-xs font-semibold">
+                      <span id="globe-reroute-lbl">${escapeHtml(cor.rerouteLabel)}</span>
+                      <span id="globe-reroute-days" class="font-mono text-amber-300 tabular-nums">${cor.rerouteDays}d (+${cor.rerouteDeltaDays}d)</span>
+                    </div>
+                    <span id="globe-reroute-nm" class="text-[11px] text-slate-300 font-mono block mt-0.5">${escapeHtml(cor.rerouteNm)} &middot; Avoids chokepoint disruption</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Global Trade Lane Presets -->
+              <div class="space-y-2">
+                <span class="text-[11px] font-semibold text-slate-300 block">Jump to Global Trade Corridor</span>
+                <div class="flex flex-wrap gap-1.5">
+                  ${Object.values(TRADE_CORRIDORS)
+                    .map(
+                      (lane) => `
+                    <button type="button" data-globe-corridor="${escapeHtml(lane.id)}" class="btn-tactile min-h-[40px] sm:min-h-[36px] px-2.5 rounded-lg text-[11px] font-mono border transition-colors ${
+                      lane.id === activeLaneId ? "bg-brand border-sky-300 text-white font-semibold" : "bg-white/5 border-white/15 text-slate-200 hover:border-sky-400/60"
+                    }">
+                      ${escapeHtml(lane.origin)}&rarr;${escapeHtml(lane.dest)}
+                    </button>`
+                    )
+                    .join("")}
+                </div>
+              </div>
+            </div>
+
+            <div class="pt-3 border-t border-white/10 space-y-2.5">
+              <div class="flex items-center justify-between text-xs">
+                <span class="text-slate-300">Modeled Delay Impact (<span id="globe-delay-days-lbl">${rf.delay_days}d</span>)</span>
+                <span id="globe-live-exposure" class="font-mono font-bold text-amber-300 tabular-nums">${fmtInr(liveDem.totalInr)}</span>
+              </div>
+              <button type="button" id="globe-run-intel" ${state.routeIntelBusy ? "disabled" : ""} class="btn-tactile w-full min-h-[44px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+                ${state.routeIntelBusy ? "Fetching Live Maritime Alerts…" : "Check Live Alerts on Active Lane"}
+              </button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- Route & Demurrage Modeler -->
@@ -4098,9 +4332,169 @@ function viewWorkspace() {
 // Root Render & Event Wiring
 // ---------------------------------------------------------------------------
 
+function syncPortsGlobeUiInPlace(root, { flyTo = false } = {}) {
+  const rf = state.routeIntelForm;
+  const cor = resolveActiveCorridor(rf.origin_port, rf.destination_port);
+  const activeLaneId = `${cor.origin}-${cor.dest}`;
+  const isReroute = state.globeRouteMode === "reroute";
+  const calc = computeClientDemurrage(rf);
+  const dStr = `${rf.delay_days}d`;
+
+  const origEl = root.querySelector("#ti-origin");
+  if (origEl && origEl.value !== rf.origin_port) origEl.value = rf.origin_port;
+  const destEl = root.querySelector("#ti-dest");
+  if (destEl && destEl.value !== rf.destination_port) destEl.value = rf.destination_port;
+  const delayInput = root.querySelector("#ti-delay-days");
+  if (delayInput) delayInput.value = String(rf.delay_days);
+
+  const setText = (sel, txt) => {
+    const el = root.querySelector(sel);
+    if (el) el.textContent = txt;
+  };
+  setText("#ti-delay-val", dStr);
+  setText("#ti-dem-days-lbl", dStr);
+  setText("#ti-det-days-lbl", dStr);
+  setText("#ti-calc-dem", fmtInrExact(calc.demurrageInr));
+  setText("#ti-calc-det", fmtInrExact(calc.detentionInr));
+  setText("#ti-calc-pen", fmtInrExact(calc.penaltyInr));
+  setText("#ti-calc-total", `${fmtInrExact(calc.totalInr)} (~${fmtMoneyWhole(calc.totalUsd, "USD")})`);
+  setText("#globe-delay-days-lbl", dStr);
+  setText("#globe-live-exposure", fmtInr(calc.totalInr));
+  setText("#globe-corridor-pill", `${cor.origin} → ${cor.dest}`);
+
+  const lanePill = root.querySelector("#globe-lane-pill");
+  if (lanePill) {
+    lanePill.textContent = isReroute ? cor.rerouteLabel : cor.primaryLabel;
+    lanePill.classList.toggle("border-amber-400/50", isReroute);
+    lanePill.classList.toggle("text-amber-200", isReroute);
+    lanePill.classList.toggle("border-sky-400/35", !isReroute);
+    lanePill.classList.toggle("text-sky-200", !isReroute);
+  }
+
+  setText("#globe-primary-lbl", cor.primaryLabel);
+  setText("#globe-primary-days", `${cor.primaryDays}d`);
+  setText("#globe-primary-nm", `${cor.primaryNm} · Standard routing`);
+  setText("#globe-reroute-lbl", cor.rerouteLabel);
+  setText("#globe-reroute-days", `${cor.rerouteDays}d (+${cor.rerouteDeltaDays}d)`);
+  setText("#globe-reroute-nm", `${cor.rerouteNm} · Avoids chokepoint disruption`);
+
+  const primBtn = root.querySelector('[data-globe-route-mode="primary"]');
+  if (primBtn) {
+    primBtn.setAttribute("aria-pressed", String(!isReroute));
+    primBtn.className = `btn-tactile text-left p-3 rounded-lg border transition-colors ${
+      !isReroute ? "bg-brand/25 border-sky-400 text-white" : "bg-white/5 border-white/10 text-slate-300 hover:border-white/30"
+    }`;
+  }
+  const rerBtn = root.querySelector('[data-globe-route-mode="reroute"]');
+  if (rerBtn) {
+    rerBtn.setAttribute("aria-pressed", String(isReroute));
+    rerBtn.className = `btn-tactile text-left p-3 rounded-lg border transition-colors ${
+      isReroute ? "bg-amber-600/25 border-amber-400 text-white" : "bg-white/5 border-white/10 text-slate-300 hover:border-white/30"
+    }`;
+  }
+
+  root.querySelectorAll("[data-globe-corridor]").forEach((btn) => {
+    const active = btn.dataset.globeCorridor === activeLaneId;
+    btn.className = `btn-tactile min-h-[40px] sm:min-h-[36px] px-2.5 rounded-lg text-[11px] font-mono border transition-colors ${
+      active ? "bg-brand border-sky-300 text-white font-semibold" : "bg-white/5 border-white/15 text-slate-200 hover:border-sky-400/60"
+    }`;
+  });
+
+  if (threeScenesModule) {
+    threeScenesModule.updateActiveMaritimeGlobe({
+      originPort: rf.origin_port,
+      destPort: rf.destination_port,
+      routeMode: state.globeRouteMode,
+      riskLevel: state.routeIntelResult?.overall_risk_level || "MODERATE",
+      flyTo,
+    });
+  }
+}
+
+async function mountActiveThreeScenes(root) {
+  const globeHost = root.querySelector("#ports-globe-canvas");
+  const containerHost = root.querySelector("#tracker-container-canvas");
+  if (!globeHost && !(containerHost && state.report)) return;
+
+  const seq = ++threeMountSeq;
+  let mod;
+  try {
+    mod = await loadThreeScenes();
+  } catch (err) {
+    console.warn("ClearPort 3D module failed to load:", err);
+    if (globeHost) {
+      globeHost.innerHTML = `<div class="w-full h-full flex items-center justify-center p-6 text-center text-xs text-slate-300">3D Globe unavailable offline — all corridor and demurrage controls remain active.</div>`;
+    }
+    if (containerHost) {
+      containerHost.innerHTML = `<div class="w-full h-full flex items-center justify-center p-5 text-center text-xs text-slate-300">3D Container preview unavailable — live SOLAS VGM figures below remain active.</div>`;
+    }
+    return;
+  }
+
+  if (seq !== threeMountSeq) return;
+
+  if (globeHost && globeHost.isConnected) {
+    const rf = state.routeIntelForm;
+    mod.mountMaritimeGlobe(globeHost, {
+      originPort: rf.origin_port,
+      destPort: rf.destination_port,
+      routeMode: state.globeRouteMode,
+      riskLevel: state.routeIntelResult?.overall_risk_level || "MODERATE",
+      onSelectPort: (port) => {
+        const viewRoot = document.getElementById("view-root");
+        if (!viewRoot) return;
+        if (port.code === "CAPE") {
+          const cor = resolveActiveCorridor(state.routeIntelForm.origin_port, state.routeIntelForm.destination_port);
+          state.globeRouteMode = "reroute";
+          state.routeIntelForm.delay_days = cor.rerouteDeltaDays;
+          showToast(`Switched 3D globe to ${cor.rerouteLabel} (+${cor.rerouteDeltaDays}d delay modeled).`, "info");
+          syncPortsGlobeUiInPlace(viewRoot, { flyTo: true });
+          return;
+        }
+        if (port.code === "SUEZ") {
+          state.globeRouteMode = "primary";
+          state.routeIntelForm.delay_days = 5;
+          showToast("Focused Red Sea / Suez primary corridor (5d chokepoint buffer modeled).", "info");
+          syncPortsGlobeUiInPlace(viewRoot, { flyTo: true });
+          return;
+        }
+        if (port.role === "origin") {
+          state.routeIntelForm.origin_port = port.label;
+          showToast(`Origin port updated to ${port.name} (${port.code}).`, "info");
+          syncPortsGlobeUiInPlace(viewRoot, { flyTo: true });
+        } else if (port.role === "dest") {
+          state.routeIntelForm.destination_port = port.label;
+          showToast(`Destination port updated to ${port.name} (${port.code}).`, "info");
+          syncPortsGlobeUiInPlace(viewRoot, { flyTo: true });
+        }
+      },
+    });
+  }
+
+  if (containerHost && containerHost.isConnected && state.report) {
+    const eff = getEffectiveMetrics();
+    const c = deriveCorridor(state.report);
+    const plGrossKg = Number(state.report.extracted_bundle?.packing_list?.gross_weight_kg ?? c.grossWeightKg ?? 0);
+    const blGrossKg = Number(state.report.extracted_bundle?.bill_of_lading?.gross_weight_kg ?? plGrossKg);
+    const hasWeightBlocker = Boolean(eff && eff.active.some((d) => d.id === "UCP-006A" || d.id === "UCP-006C"));
+    const hasPkgBlocker = Boolean(eff && eff.active.some((d) => d.id === "UCP-006B"));
+    mod.mountContainerTwin(containerHost, {
+      viewMode: state.containerViewMode,
+      packages: Number(c.packages || 30),
+      plGrossKg,
+      blGrossKg: hasWeightBlocker ? blGrossKg : plGrossKg,
+      weightMismatch: hasWeightBlocker,
+      packageMismatch: hasPkgBlocker,
+      rfidSealed: isManualStepDone(c.lcNumber, "s2_eseal", false),
+      docsClean: Boolean(eff && eff.status === "CLEAR"),
+    });
+  }
+}
+
 function render() {
   const root = document.getElementById("view-root");
   if (!root) return;
+  teardownThreeScenesIfLoaded();
   const globalErr =
     state.errorMsg && state.route !== "/workbench"
       ? `<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4"><div role="alert" class="p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-900 text-xs sm:text-sm flex items-center justify-between gap-3"><span>${escapeHtml(state.errorMsg)}</span><button type="button" id="global-err-dismiss" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg border border-red-200 bg-white text-red-900 text-xs font-semibold">Dismiss</button></div></div>`
@@ -4115,6 +4509,7 @@ function render() {
   else root.innerHTML = globalErr + viewOverview();
 
   bindDynamicHandlers(root);
+  mountActiveThreeScenes(root);
   syncChrome();
 }
 
@@ -4492,7 +4887,88 @@ function bindDynamicHandlers(root) {
   root.querySelector("#wb-run-upload")?.addEventListener("click", runUploadedAudit);
   root.querySelector("#wb-run-live-sample")?.addEventListener("click", () => loadSamplePacket("trapped", { liveGemini: true }));
 
-  // Ports & Routes + Cost & Insurance handlers
+  // Ports & Routes + 3D Maritime Globe + 3D Container Twin + Cost & Insurance handlers
+  root.querySelectorAll("[data-globe-ctrl]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!threeScenesModule) return;
+      const action = btn.dataset.globeCtrl;
+      const res = threeScenesModule.controlActiveMaritimeGlobe(action);
+      if (action === "toggle-pause" && typeof res === "boolean") {
+        btn.setAttribute("aria-pressed", String(res));
+        btn.textContent = res ? "Play" : "Pause";
+      }
+    });
+  });
+  root.querySelectorAll("[data-globe-route-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      readRouteIntelInputs(root);
+      const nextMode = btn.dataset.globeRouteMode === "reroute" ? "reroute" : "primary";
+      state.globeRouteMode = nextMode;
+      const cor = resolveActiveCorridor(state.routeIntelForm.origin_port, state.routeIntelForm.destination_port);
+      state.routeIntelForm.delay_days = nextMode === "reroute" ? cor.rerouteDeltaDays : 5;
+      syncPortsGlobeUiInPlace(root, { flyTo: true });
+    });
+  });
+  root.querySelectorAll("[data-globe-corridor]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cor = TRADE_CORRIDORS[btn.dataset.globeCorridor];
+      if (!cor) return;
+      readRouteIntelInputs(root);
+      state.routeIntelForm.origin_port = MARITIME_PORTS[cor.origin]?.label || state.routeIntelForm.origin_port;
+      state.routeIntelForm.destination_port = MARITIME_PORTS[cor.dest]?.label || state.routeIntelForm.destination_port;
+      if (state.globeRouteMode === "reroute") state.routeIntelForm.delay_days = cor.rerouteDeltaDays;
+      syncPortsGlobeUiInPlace(root, { flyTo: true });
+    });
+  });
+  root.querySelector("#globe-run-intel")?.addEventListener("click", () => {
+    readRouteIntelInputs(root);
+    runRouteIntelligence();
+  });
+  ["#ti-origin", "#ti-dest"].forEach((sel) => {
+    root.querySelector(sel)?.addEventListener("change", () => {
+      readRouteIntelInputs(root);
+      syncPortsGlobeUiInPlace(root, { flyTo: true });
+    });
+  });
+
+  root.querySelectorAll("[data-container-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.containerMode || "xray";
+      state.containerViewMode = mode;
+      if (threeScenesModule) threeScenesModule.controlActiveContainerTwin("mode", mode);
+      root.querySelectorAll("[data-container-mode]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.containerMode === mode));
+      });
+      const modeTag = root.querySelector("#container-mode-badge");
+      if (modeTag) {
+        modeTag.textContent = mode === "solid" ? "Doors Closed" : mode === "vgm" ? "VGM Alert View" : "X-Ray Cutaway";
+      }
+    });
+  });
+  root.querySelectorAll("[data-container-ctrl]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!threeScenesModule) return;
+      const action = btn.dataset.containerCtrl;
+      const res = threeScenesModule.controlActiveContainerTwin(action);
+      if (action === "toggle-pause" && typeof res === "boolean") {
+        btn.setAttribute("aria-pressed", String(res));
+        btn.textContent = res ? "Play" : "Pause";
+      }
+    });
+  });
+  root.querySelectorAll("[data-focus-container-3d]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.containerViewMode = "vgm";
+      if (threeScenesModule) threeScenesModule.controlActiveContainerTwin("mode", "vgm");
+      root.querySelectorAll("[data-container-mode]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.containerMode === "vgm"));
+      });
+      const modeTag = root.querySelector("#container-mode-badge");
+      if (modeTag) modeTag.textContent = "VGM Alert View";
+      document.getElementById("tracker-container-card")?.scrollIntoView(scrollSmoothOpts());
+    });
+  });
+
   root.querySelector("#ti-sync-active")?.addEventListener("click", () => syncTradeIntelFromActiveReport({ silent: false }));
   ["#ti-delay-days", "#ti-val-inr", "#ti-dem-rate", "#ti-det-rate"].forEach((sel) => {
     root.querySelector(sel)?.addEventListener("input", () => {
@@ -4502,10 +4978,12 @@ function bindDynamicHandlers(root) {
       const d1 = root.querySelector("#ti-delay-val"); if (d1) d1.textContent = dStr;
       const d2 = root.querySelector("#ti-dem-days-lbl"); if (d2) d2.textContent = dStr;
       const d3 = root.querySelector("#ti-det-days-lbl"); if (d3) d3.textContent = dStr;
+      const d4 = root.querySelector("#globe-delay-days-lbl"); if (d4) d4.textContent = dStr;
       const e1 = root.querySelector("#ti-calc-dem"); if (e1) e1.textContent = fmtInrExact(calc.demurrageInr);
       const e2 = root.querySelector("#ti-calc-det"); if (e2) e2.textContent = fmtInrExact(calc.detentionInr);
       const e3 = root.querySelector("#ti-calc-pen"); if (e3) e3.textContent = fmtInrExact(calc.penaltyInr);
       const e4 = root.querySelector("#ti-calc-total"); if (e4) e4.textContent = `${fmtInrExact(calc.totalInr)} (~${fmtMoneyWhole(calc.totalUsd, "USD")})`;
+      const e5 = root.querySelector("#globe-live-exposure"); if (e5) e5.textContent = fmtInr(calc.totalInr);
     });
   });
   root.querySelector("#ti-run-route")?.addEventListener("click", () => { readRouteIntelInputs(root); runRouteIntelligence(); });

@@ -1238,6 +1238,34 @@ def test_copilot_multimodal_upload_magic_bytes_offline_and_live_envelope(
     assert any(isinstance(b, dict) and b.get("type") == "image" and b.get("mime_type") == "image/png" for b in blocks)
 
 
+def test_vendored_threejs_and_3d_module_static_serving() -> None:
+    """Three.js ES runtime, corridors registry, and 3D scene module must serve cleanly offline with gzip & strict allowlisting."""
+    client = TestClient(app)
+
+    corridors_resp = client.get("/corridors.js")
+    assert corridors_resp.status_code == 200
+    assert "javascript" in corridors_resp.headers["content-type"]
+    assert "resolveActiveCorridor" in corridors_resp.text
+
+    scenes_resp = client.get("/three-scenes.js")
+    assert scenes_resp.status_code == 200
+    assert "javascript" in scenes_resp.headers["content-type"]
+    assert "mountMaritimeGlobe" in scenes_resp.text
+    assert "mountContainerTwin" in scenes_resp.text
+    assert "forceContextLoss" in scenes_resp.text
+
+    vendor_resp = client.get("/vendor/three.module.min.js", headers={"Accept-Encoding": "gzip"})
+    assert vendor_resp.status_code == 200
+    assert "javascript" in vendor_resp.headers["content-type"]
+    assert "max-age=86400" in vendor_resp.headers.get("cache-control", "")
+    assert len(vendor_resp.content) > 500_000
+
+    # Strict allowlist blocks unapproved files and path traversal
+    assert client.get("/vendor/unknown.js").status_code == 404
+    assert client.get("/vendor/..%2F..%2F.env").status_code == 404
+
+
+
 
 
 

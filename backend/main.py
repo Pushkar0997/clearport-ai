@@ -27,6 +27,7 @@ from typing import Literal, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import ValidationError
 
@@ -123,6 +124,7 @@ logger = configure_logging()
 FRONTEND_DIR = BASE_DIR / "frontend"
 FRONTEND_INDEX = FRONTEND_DIR / "index.html"
 FRONTEND_ASSETS_DIR = FRONTEND_DIR / "assets"
+FRONTEND_VENDOR_DIR = FRONTEND_DIR / "vendor"
 SAMPLE_DATA_DIR = BASE_DIR / "sample_data"
 SAMPLE_REFERENCE_AUDIT_DATE = date(2026, 12, 18)
 
@@ -134,6 +136,11 @@ ALLOWED_STATIC_ASSETS = {
 ALLOWED_ROOT_STATIC = {
     "styles.css": "text/css; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
+    "corridors.js": "application/javascript; charset=utf-8",
+    "three-scenes.js": "application/javascript; charset=utf-8",
+}
+ALLOWED_VENDOR_STATIC = {
+    "three.module.min.js": "application/javascript; charset=utf-8",
 }
 
 SAMPLE_PDF_FILES = [
@@ -152,6 +159,7 @@ app = FastAPI(
     version="1.0.0",
 )
 
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_cors_origins(),
@@ -348,6 +356,40 @@ async def serve_app_js() -> FileResponse:
     if not js_path.exists():
         raise HTTPException(status_code=404, detail="app.js missing on disk.")
     return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["app.js"])
+
+
+@app.get("/corridors.js", include_in_schema=False)
+async def serve_corridors_js() -> FileResponse:
+    """Serve lightweight maritime corridor coordinate registry (no WebGL dependency)."""
+    js_path = FRONTEND_DIR / "corridors.js"
+    if not js_path.is_file():
+        raise HTTPException(status_code=404, detail="corridors.js missing on disk.")
+    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["corridors.js"])
+
+
+@app.get("/three-scenes.js", include_in_schema=False)
+async def serve_three_scenes_js() -> FileResponse:
+    """Serve interactive Three.js 3D Maritime Globe and Container Twin ES module."""
+    js_path = FRONTEND_DIR / "three-scenes.js"
+    if not js_path.is_file():
+        raise HTTPException(status_code=404, detail="three-scenes.js missing on disk.")
+    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["three-scenes.js"])
+
+
+@app.get("/vendor/{asset_name}", include_in_schema=False)
+async def serve_vendor_asset(asset_name: str) -> FileResponse:
+    """Serve allowlisted locally vendored ES runtime libraries (zero external CDN dependency)."""
+    media_type = ALLOWED_VENDOR_STATIC.get(asset_name)
+    if not media_type:
+        raise HTTPException(status_code=404, detail="Vendor asset not found.")
+    asset_path = FRONTEND_VENDOR_DIR / asset_name
+    if not asset_path.is_file():
+        raise HTTPException(status_code=404, detail="Vendor file missing on disk.")
+    return FileResponse(
+        asset_path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.get("/assets/{asset_name}", include_in_schema=False)
