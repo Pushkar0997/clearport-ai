@@ -28,12 +28,36 @@ const ROUTE_TITLES = {
   "/workbench": "Document Audit",
   "/ports": "Ports & Routes",
   "/trade-intel": "Ports & Routes",
-  "/savings": "Cost & Insurance",
+  "/savings": "Cost Savings & Insurance",
+  "/workspace": "My Workspace",
   "/developers": "Developers & API",
   "/rules": "Rule Engine & Sandbox",
   "/documents": "Document Vault",
   "/api-console": "API Console",
 };
+
+const ROLE_LABELS = {
+  seller: "Exporter (Seller)",
+  buyer: "Importer (Buyer)",
+  cha: "Customs Broker (CHA)",
+  forwarder: "Freight Forwarder",
+};
+
+const FOCUS_OPTIONS = [
+  "Prevent LC Bank Rejections",
+  "Recover RoDTEP & Duty Savings",
+  "Track Shipments End-to-End",
+  "Monitor Port & Route Delays",
+  "Optimize Incoterms & Insurance",
+];
+
+const CORRIDOR_OPTIONS = [
+  "Nhava Sheva (INNSA) to Rotterdam (NLRTM)",
+  "Mundra (INMUN) to New York (USNYC)",
+  "Chennai (INMAA) to Hamburg (DEHAM)",
+  "Nhava Sheva (INNSA) to Jebel Ali (AEDXB)",
+  "Nhava Sheva (INNSA) to Singapore (SGSIN)",
+];
 
 const SAMPLE_FILES = [
   { key: "01_Letter_of_Credit.pdf", short: "01", label: "Letter of Credit (MT700)", role: "Deutsche Bank AG" },
@@ -114,6 +138,28 @@ const state = {
   busyLabel: "",
   errorMsg: null,
   abortController: null,
+  auth: {
+    loaded: false,
+    authenticated: false,
+    user: null,
+    savedCount: 0,
+    busy: false,
+    mode: "login",
+    pendingIntent: null,
+  },
+  workspaceAudits: [],
+  workspaceLoading: false,
+  profileSaving: false,
+  savingWorkspaceAudit: false,
+  savingsFilter: "ALL",
+  copilot: {
+    messages: [],
+    busy: false,
+    liveSearch: false,
+    ttsEnabled: false,
+    listening: false,
+    recognition: null,
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -851,7 +897,12 @@ async function runUploadedAudit() {
   for (const file of filesCopy) formData.append("files", file, file.name);
 
   try {
-    const res = await fetch("/api/audit", { method: "POST", body: formData, signal: controller.signal });
+    const res = await fetch("/api/audit", {
+      method: "POST",
+      credentials: "same-origin",
+      body: formData,
+      signal: controller.signal,
+    });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       const fallbackMsg =
@@ -885,6 +936,7 @@ async function runUploadedAudit() {
     state.sandboxReport = report;
     syncTradeIntelFromActiveReport({ silent: true });
     pushHistory(`Uploaded (${filesCopy.length} PDFs)`, report, state.packetMeta);
+    if (state.auth.authenticated) loadWorkspaceAudits();
     showToast(
       report.status === "CLEAR"
         ? `Documents cleared with zero discrepancies (${(report.processing_ms / 1000).toFixed(1)}s).`
@@ -1171,16 +1223,108 @@ function syncChrome() {
   });
 
   const badge = document.getElementById("nav-audit-badge");
+  const mobileBadge = document.getElementById("mobile-audit-badge");
   const eff = getEffectiveMetrics();
-  if (badge && eff) {
-    if (eff.active.length > 0) {
-      badge.textContent = String(eff.active.length);
-      badge.className = "ml-1.5 px-1.5 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums bg-red-100 text-red-700";
-    } else {
-      badge.textContent = "0";
-      badge.className = "ml-1.5 px-1.5 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums bg-emerald-100 text-emerald-800";
+  if (eff) {
+    if (badge) {
+      if (eff.active.length > 0) {
+        badge.textContent = String(eff.active.length);
+        badge.className = "ml-1.5 px-1.5 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums bg-red-100 text-red-700";
+      } else {
+        badge.textContent = "0";
+        badge.className = "ml-1.5 px-1.5 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums bg-emerald-100 text-emerald-800";
+      }
+    }
+    if (mobileBadge) {
+      mobileBadge.textContent = String(eff.active.length);
+      mobileBadge.className = eff.active.length > 0
+        ? "absolute top-1 right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-mono font-bold flex items-center justify-center bg-red-600 text-white"
+        : "absolute top-1 right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-mono font-bold flex items-center justify-center bg-emerald-700 text-white";
     }
   }
+
+  syncAuthChrome();
+}
+
+function getUserInitials(name) {
+  const parts = String(name || "U").trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  return (parts[0] || "U").slice(0, 2).toUpperCase();
+}
+
+function syncAuthChrome() {
+  const navSlot = document.getElementById("nav-auth-slot");
+  const mobileSlot = document.getElementById("mobile-auth-slot");
+  const u = state.auth.user;
+
+  if (navSlot) {
+    if (state.auth.authenticated && u) {
+      const firstName = u.full_name.split(/\s+/)[0] || u.full_name;
+      navSlot.innerHTML = `
+        <a href="/workspace" data-nav="/workspace" class="btn-tactile inline-flex items-center gap-2 min-h-[44px] sm:min-h-[40px] pl-1.5 pr-3 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs sm:text-sm font-semibold whitespace-nowrap">
+          <span class="w-7 h-7 rounded-md bg-brand text-white text-xs font-bold inline-flex items-center justify-center shrink-0">${escapeHtml(getUserInitials(u.full_name))}</span>
+          <span class="max-w-[100px] truncate">${escapeHtml(firstName)}</span>
+        </a>
+        <a href="/workbench" data-nav="/workbench" class="hidden sm:inline-flex btn-tactile items-center justify-center min-h-[40px] px-3.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs sm:text-sm font-semibold whitespace-nowrap">
+          Audit PDFs
+        </a>`;
+    } else {
+      navSlot.innerHTML = `
+        <button type="button" data-open-auth="login" class="hidden sm:inline-flex btn-tactile items-center justify-center min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs sm:text-sm font-semibold whitespace-nowrap">
+          Sign in
+        </button>
+        <button type="button" data-open-auth="register" class="btn-tactile inline-flex items-center justify-center min-h-[44px] sm:min-h-[40px] px-3.5 py-2 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs sm:text-sm font-semibold whitespace-nowrap">
+          <span class="sm:hidden">Account</span>
+          <span class="hidden sm:inline">Create Account</span>
+        </button>`;
+    }
+    bindGlobalSlotTriggers(navSlot);
+  }
+
+  if (mobileSlot) {
+    if (state.auth.authenticated && u) {
+      mobileSlot.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-9 h-9 rounded-lg bg-brand text-white text-xs font-bold inline-flex items-center justify-center shrink-0">${escapeHtml(getUserInitials(u.full_name))}</span>
+            <div class="min-w-0">
+              <p class="text-xs font-bold text-ocean-navy truncate">${escapeHtml(u.full_name)}</p>
+              <p class="text-[11px] text-slate-600 truncate">${escapeHtml(u.company_name)}</p>
+            </div>
+          </div>
+          <button type="button" data-logout-btn class="btn-tactile min-h-[44px] px-3 rounded-lg border border-hairline bg-white text-xs font-semibold text-slate-700 shrink-0">Sign out</button>
+        </div>`;
+    } else {
+      mobileSlot.innerHTML = `
+        <p class="text-xs font-medium text-slate-700 mb-2">Free personal trade workspace</p>
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" data-open-auth="login" class="btn-tactile min-h-[44px] rounded-lg border border-hairline bg-white text-ocean-navy text-xs font-semibold">Sign in</button>
+          <button type="button" data-open-auth="register" class="btn-tactile min-h-[44px] rounded-lg bg-brand text-white text-xs font-semibold">Create Account</button>
+        </div>`;
+    }
+    bindGlobalSlotTriggers(mobileSlot);
+  }
+}
+
+function bindGlobalSlotTriggers(container) {
+  container.querySelectorAll("[data-nav]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.preventDefault();
+      setRoute(el.getAttribute("data-nav"));
+    });
+  });
+  container.querySelectorAll("[data-open-auth]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("mobile-nav-dialog")?.close();
+      openAuthDialog(btn.dataset.openAuth || "login");
+    });
+  });
+  container.querySelectorAll("[data-logout-btn]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("mobile-nav-dialog")?.close();
+      runLogout();
+    });
+  });
 }
 
 function setRoute(path, { replace = false, skipRender = false } = {}) {
@@ -1199,10 +1343,11 @@ function setRoute(path, { replace = false, skipRender = false } = {}) {
   if (!skipRender) {
     const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (document.startViewTransition && !prefersReduced) {
-      document.startViewTransition(() => {
+      const vt = document.startViewTransition(() => {
         render();
         window.scrollTo({ top: 0 });
       });
+      vt.finished.catch(() => {});
     } else {
       render();
       window.scrollTo({ top: 0 });
@@ -1533,6 +1678,40 @@ function viewOverview() {
             }
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- 1B. Personalized Workspace Banner (Guest Guided Preview vs. Signed-In Personal Workspace) -->
+    <section class="bg-mist border-b border-hairline">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        ${
+          state.auth.authenticated && state.auth.user
+            ? `<div class="flex flex-wrap items-center gap-2.5 text-sm">
+                <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-semibold">Signed In</span>
+                <span class="font-semibold text-ocean-navy">Welcome back, ${escapeHtml(state.auth.user.full_name)}</span>
+                <span class="text-slate-600 text-xs sm:text-sm">&middot; ${escapeHtml(state.auth.user.company_name)} (${escapeHtml(ROLE_LABELS[state.auth.user.trade_role] || "Exporter")})</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <a href="/workspace" data-nav="/workspace" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold inline-flex items-center">
+                  My Workspace (${Number(state.auth.savedCount || 0)} saved)
+                </a>
+                <button type="button" data-open-copilot class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold">
+                  Talk to ClearPort AI
+                </button>
+              </div>`
+            : `<div class="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm text-slate-700">
+                <span class="px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-xs font-semibold">Interactive Preview</span>
+                <span>Exploring the live Pune to Rotterdam sample shipment. Create a free workspace tailored to your role to upload your own PDFs and save audits.</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button type="button" data-open-auth="register" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+                  Create Free Account
+                </button>
+                <button type="button" data-open-copilot class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">
+                  Talk to ClearPort AI
+                </button>
+              </div>`
+        }
       </div>
     </section>
 
@@ -2246,6 +2425,7 @@ function renderWorkbenchDocPanel(eff) {
                   <span class="font-mono text-xs text-slate-600">${escapeHtml(d.rule_ref)}</span>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 no-print">
+                  <button type="button" data-ask-ai="${escapeHtml(`How do I fix discrepancy ${d.id} (${d.title} under ${d.rule_ref}) with the least cost and delay?`)}" class="text-xs font-semibold text-ocean-navy hover:text-brand min-h-[44px] sm:min-h-[36px] px-2 rounded-lg border border-hairline bg-white">Ask AI</button>
                   <button type="button" data-open-doc-pdf="${escapeHtml(d.source_docs?.[0] || "")}" class="text-xs font-medium text-brand hover:underline min-h-[44px] sm:min-h-[36px] px-1">View PDF</button>
                   <button type="button" data-fix-inline="${escapeHtml(d.id)}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg bg-brand-soft hover:bg-brand text-brand hover:text-white text-xs font-semibold">Fix Inline</button>
                   <button type="button" data-toggle-fix="${escapeHtml(d.id)}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-xs font-semibold border ${isFixed ? "border-emerald-700 bg-emerald-700 hover:bg-emerald-800 text-white" : "border-hairline bg-white text-ocean-navy hover:bg-mist"}">
@@ -2328,6 +2508,9 @@ function viewWorkbench() {
               <button type="button" id="wb-download-pdf" data-download-pdf ${state.pdfExportBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
                 ${state.pdfExportBusy ? "Generating PDF…" : "Download PDF Report"}
               </button>
+              <button type="button" id="wb-save-workspace" ${state.savingWorkspaceAudit ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">
+                ${state.savingWorkspaceAudit ? "Saving…" : state.auth.authenticated ? "Save to Workspace" : "Sign in to Save"}
+              </button>
               <button type="button" id="wb-jump-intel" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">
                 Check Port &amp; Delay Costs
               </button>
@@ -2348,29 +2531,43 @@ function viewWorkbench() {
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <aside class="no-print lg:col-span-3 space-y-5">
           <div class="card-surface p-5 space-y-3.5">
-            <h2 class="font-display font-bold text-sm text-ocean-navy">Upload Shipping PDFs</h2>
-            <input id="wb-file-input" type="file" accept="application/pdf,.pdf" multiple class="sr-only peer" />
-            <label for="wb-file-input" id="wb-dropzone" class="dropzone block border-2 border-dashed border-hairline rounded-lg p-5 text-center cursor-pointer bg-mist hover:border-brand peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-brand">
-              <span class="block text-xs font-semibold text-ocean-navy">Drop 1–${state.health.max_files_per_audit || 6} PDF documents</span>
-              <span class="block text-[11px] text-slate-500 mt-1">LC, Invoice, Packing List, or B/L (max ${state.health.max_pdf_size_mb || 10}&nbsp;MB each)</span>
-            </label>
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="font-display font-bold text-sm text-ocean-navy">Upload Your Shipping PDFs</h2>
+              ${state.auth.authenticated ? `<span class="text-[11px] font-semibold text-emerald-700">Auto-saves</span>` : ""}
+            </div>
             ${
-              state.selectedFiles.length
-                ? `<ul class="space-y-1.5 text-xs">
-                    ${state.selectedFiles
-                      .map(
-                        (f, i) => `
-                      <li class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-mist border border-hairline">
-                        <span class="font-mono text-[11px] truncate text-ocean-navy">${escapeHtml(f.name)}</span>
-                        <button type="button" data-rm-file="${i}" aria-label="Remove ${escapeHtml(f.name)}" class="btn-tactile text-slate-500 hover:text-red-700 font-bold min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center rounded">&times;</button>
-                      </li>`
-                      )
-                      .join("")}
-                  </ul>
-                  <button type="button" id="wb-run-upload" ${state.isBusy ? "disabled" : ""} class="btn-tactile w-full min-h-[44px] rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
-                    ${state.isBusy ? "Scanning PDFs…" : "Run Live Document Audit"}
-                  </button>`
-                : ""
+              state.auth.authenticated
+                ? `<input id="wb-file-input" type="file" accept="application/pdf,.pdf" multiple class="sr-only peer" />
+                  <label for="wb-file-input" id="wb-dropzone" class="dropzone block border-2 border-dashed border-hairline rounded-lg p-5 text-center cursor-pointer bg-mist hover:border-brand peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-brand">
+                    <span class="block text-xs font-semibold text-ocean-navy">Drop 1–${state.health.max_files_per_audit || 6} PDF documents</span>
+                    <span class="block text-[11px] text-slate-500 mt-1">LC, Invoice, Packing List, or B/L (max ${state.health.max_pdf_size_mb || 10}&nbsp;MB each)</span>
+                  </label>
+                  ${
+                    state.selectedFiles.length
+                      ? `<ul class="space-y-1.5 text-xs">
+                          ${state.selectedFiles
+                            .map(
+                              (f, i) => `
+                            <li class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-mist border border-hairline">
+                              <span class="font-mono text-[11px] truncate text-ocean-navy">${escapeHtml(f.name)}</span>
+                              <button type="button" data-rm-file="${i}" aria-label="Remove ${escapeHtml(f.name)}" class="btn-tactile text-slate-500 hover:text-red-700 font-bold min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center rounded">&times;</button>
+                            </li>`
+                            )
+                            .join("")}
+                        </ul>
+                        <button type="button" id="wb-run-upload" ${state.isBusy ? "disabled" : ""} class="btn-tactile w-full min-h-[44px] rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+                          ${state.isBusy ? "Scanning PDFs…" : "Run Live Document Audit"}
+                        </button>`
+                      : ""
+                  }`
+                : `<div class="rounded-lg border border-brand-border bg-brand-soft/70 p-4 space-y-3 text-xs">
+                    <p class="font-semibold text-ocean-navy">Sign in free to upload your own shipping PDFs</p>
+                    <p class="text-slate-600 leading-relaxed">Keep exploring the live Pune to Rotterdam sample below, or create a free account tailored to your role to audit confidential LC packets and save history.</p>
+                    <div class="grid grid-cols-1 gap-2">
+                      <button type="button" data-open-auth="register" class="btn-tactile w-full min-h-[44px] rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Create Free Account</button>
+                      <button type="button" data-open-auth="login" class="btn-tactile w-full min-h-[44px] sm:min-h-[40px] rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">Sign In / Instant Demo</button>
+                    </div>
+                  </div>`
             }
             <div class="pt-3 border-t border-hairline space-y-2">
               <p class="text-[11px] font-medium text-slate-500">Explore sample shipments</p>
@@ -2591,25 +2788,135 @@ function viewSavings() {
   const ar = state.advisoryResult;
   const vis = INCOTERM_VISUAL[af.incoterm] || INCOTERM_VISUAL.CIF;
   const minCover110 = Number(af.shipment_value_usd || 0) * 1.1;
+  const eff = getEffectiveMetrics();
+  const liveDem = computeClientDemurrage(state.routeIntelForm);
+
+  const playbooks = [
+    {
+      cat: "BANK",
+      tag: "Bank & LC",
+      title: "Eliminate LC bank discrepancy & amendment fees",
+      metric: eff && eff.bankFee > 0 ? `${fmtMoney(eff.bankFee, "USD")} recoverable now` : "$75–$150 saved per discrepancy",
+      summary: "Banks deduct $75–$150 per discrepancy plus SWIFT cable charges and delay settlement by 10–15 days when B/L dates, descriptions, or weights diverge.",
+      steps: "Pre-audit all 4 PDFs before vessel gate-in and issue a clean Commercial Invoice before courier submission.",
+      ctaLabel: "Open Document Audit",
+      href: "/workbench",
+      aiPrompt: "Walk me step by step through eliminating LC bank discrepancy fees on my active shipment.",
+    },
+    {
+      cat: "CUSTOMS",
+      tag: "Customs & RoDTEP",
+      title: "Protect full Indian RoDTEP duty remission credit",
+      metric: eff && eff.rodtepRisk > 0 ? `${fmtMoney(eff.rodtepRisk, "USD")} at risk right now` : `~1% FOB value protected`,
+      summary: "Missing the mandatory RoDTEP declaration on the Commercial Invoice or mismatching your 8-digit ITC-HS code forfeits export duty credits at ICEGATE.",
+      steps: "Align your 8-digit HS code across LC, Invoice, Packing List, and Shipping Bill, and print the RoDTEP claim clause verbatim.",
+      ctaLabel: "Check 8-Digit HS Below",
+      href: "#adv-hs-card",
+      aiPrompt: `How do I verify my 8-digit ITC-HS code (${af.hs_code}) and ensure I never lose Indian RoDTEP export incentives?`,
+    },
+    {
+      cat: "PORTS",
+      tag: "Ports & Freight",
+      title: "Cut daily port demurrage & container detention",
+      metric: `${fmtInr(liveDem.totalInr)} (${state.routeIntelForm.delay_days}d delay impact)`,
+      summary: "Customs holds and late original B/L courier arrivals trigger escalating port storage and shipping-line container detention charges every single day.",
+      steps: "Negotiate 14+ free days at destination, share verified pre-arrival PDFs 5 days before ETA, and monitor Red Sea/port congestion early.",
+      ctaLabel: "Open Delay Calculator",
+      href: "/ports",
+      aiPrompt: "What are the most practical ways for an exporter and importer to cut port demurrage and container detention costs?",
+    },
+    {
+      cat: "INSURANCE",
+      tag: "Insurance & Terms",
+      title: "Optimize Incoterms 2020 & 110% marine cargo cover",
+      metric: `${fmtMoney(minCover110, "USD")} required cover (${af.incoterm})`,
+      summary: "Choosing between FOB and CIF shifts who controls ocean freight rates, insurance margin, and transit risk. Under CIF/CIP, UCP 600 requires at least 110% insured value.",
+      steps: "Compare your freight forwarder's FOB vs CIF quotes and bind transferable ICC-A All Risks cover only for the exact 110% LC requirement.",
+      ctaLabel: "Compare Terms Below",
+      href: "#incoterm-visual-card",
+      aiPrompt: `Compare FOB vs CIF for my ${af.cargo_type} shipment valued at $${af.shipment_value_usd} and tell me how to save on freight and marine insurance.`,
+    },
+  ];
+  const visiblePlaybooks = state.savingsFilter === "ALL" ? playbooks : playbooks.filter((p) => p.cat === state.savingsFilter);
 
   return `
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
       <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div class="space-y-1.5 max-w-2xl">
           <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">
-            Cost Savings, Marine Insurance &amp; Incoterms Optimizer
+            Cost Savings Explorer, Marine Insurance &amp; Incoterms
           </h1>
           <p class="text-sm text-slate-600">
-            See exact Seller vs. Buyer risk handoff, compute required 110% marine cargo insurance, and uncover destination duties and Indian RoDTEP export incentives.
+            Browse proven ways to cut shipping fees, protect Indian RoDTEP duty credits, compare Seller vs. Buyer risk, and ask ClearPort AI how to apply each saving to your cargo.
           </p>
         </div>
-        <button type="button" id="ti-sync-active" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold shrink-0">
-          Sync From Active Shipment
-        </button>
+        <div class="flex flex-wrap gap-2 shrink-0">
+          <button type="button" id="ti-sync-active" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">
+            Sync From Active Shipment
+          </button>
+          <button type="button" data-ask-ai="Give me a prioritized cost-saving checklist for my current shipment from origin to destination." class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold">
+            Ask AI Where I Can Save
+          </button>
+        </div>
       </div>
 
-      <!-- Interactive Visual Incoterms 2020 Seller vs. Buyer Handoff Bar -->
+      <!-- Browsable Cost-Saving Playbooks -->
       <section class="card-surface p-6 space-y-5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 class="font-display font-bold text-base text-ocean-navy">Browse Ways to Save Money on Every Shipment</h2>
+            <p class="text-xs text-slate-500">Filter by cost lever to inspect real shipment numbers and get step-by-step help from ClearPort AI.</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5" role="group" aria-label="Filter cost-saving playbooks">
+            ${[
+              ["ALL", "All Savings"],
+              ["BANK", "Bank & LC"],
+              ["CUSTOMS", "Customs & RoDTEP"],
+              ["PORTS", "Ports & Freight"],
+              ["INSURANCE", "Insurance & Terms"],
+            ]
+              .map(
+                ([key, lbl]) => `
+              <button type="button" data-savings-filter="${key}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-xs font-semibold border ${
+                state.savingsFilter === key ? "bg-brand text-white border-brand" : "bg-white text-ocean-navy border-hairline hover:border-brand"
+              }">${lbl}</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          ${visiblePlaybooks
+            .map(
+              (p) => `
+            <article class="rounded-xl border border-hairline bg-mist/60 p-5 flex flex-col justify-between gap-4">
+              <div class="space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="px-2.5 py-0.5 rounded-md bg-brand-soft text-brand text-[11px] font-semibold">${escapeHtml(p.tag)}</span>
+                  <span class="font-mono text-xs font-bold text-emerald-800 tabular-nums">${escapeHtml(p.metric)}</span>
+                </div>
+                <h3 class="font-display font-bold text-base text-ocean-navy">${escapeHtml(p.title)}</h3>
+                <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">${escapeHtml(p.summary)}</p>
+                <p class="text-xs text-slate-700 bg-white border border-hairline rounded-lg p-3"><strong class="text-ocean-navy">How to apply:</strong> ${escapeHtml(p.steps)}</p>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-hairline">
+                ${
+                  p.href.startsWith("#")
+                    ? `<a href="${p.href}" class="text-xs font-semibold text-brand hover:underline min-h-[44px] sm:min-h-[36px] inline-flex items-center">${escapeHtml(p.ctaLabel)}</a>`
+                    : `<a href="${p.href}" data-nav="${p.href}" class="text-xs font-semibold text-brand hover:underline min-h-[44px] sm:min-h-[36px] inline-flex items-center">${escapeHtml(p.ctaLabel)}</a>`
+                }
+                <button type="button" data-ask-ai="${escapeHtml(p.aiPrompt)}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3.5 rounded-lg bg-white hover:bg-ocean-navy text-ocean-navy hover:text-white border border-hairline text-xs font-semibold">
+                  Ask AI to solve this
+                </button>
+              </div>
+            </article>`
+            )
+            .join("")}
+        </div>
+      </section>
+
+      <!-- Interactive Visual Incoterms 2020 Seller vs. Buyer Handoff Bar -->
+      <section id="incoterm-visual-card" class="card-surface p-6 space-y-5">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 class="font-display font-bold text-base text-ocean-navy">Who Pays &amp; Bears Risk? (Incoterms 2020 Visual Guide)</h2>
@@ -2645,7 +2952,7 @@ function viewSavings() {
       </section>
 
       <!-- Live Insurance & 8-Digit HS Duty Advisory Form -->
-      <section class="card-surface p-6 space-y-5">
+      <section id="adv-hs-card" class="card-surface p-6 space-y-5">
         <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-hairline">
           <div>
             <h2 class="font-display font-bold text-lg text-ocean-navy">Live Cargo Insurance &amp; HS Market Duty Check</h2>
@@ -2935,6 +3242,181 @@ function viewDevelopers() {
 }
 
 // ---------------------------------------------------------------------------
+// VIEW 7: /workspace (Personal Saved Audits, Role & Requirements Profile)
+// ---------------------------------------------------------------------------
+
+function viewWorkspace() {
+  if (!state.auth.authenticated || !state.auth.user) {
+    return `
+      <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
+        <section class="card-surface p-8 sm:p-10 space-y-6">
+          <div class="space-y-2 max-w-2xl">
+            <span class="inline-flex items-center px-3 py-1 rounded-md bg-brand-soft text-brand text-xs font-semibold">Free Personal Workspace</span>
+            <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">
+              Tailor ClearPort to your company, role &amp; shipments
+            </h1>
+            <p class="text-sm sm:text-base text-slate-600 leading-relaxed">
+              Guests can explore the live Pune to Rotterdam demo anytime. Sign in or create a free account to upload your own confidential shipping PDFs, save audit history across sessions, and customize checklists and AI guidance for how you operate.
+            </p>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div class="p-4 rounded-xl bg-mist border border-hairline space-y-1">
+              <p class="font-display font-bold text-sm text-ocean-navy">1. Built Around Who You Are</p>
+              <p class="text-slate-600">Select Exporter, Importer, Customs Broker (CHA), or Freight Forwarder to adapt checklists and AI advice.</p>
+            </div>
+            <div class="p-4 rounded-xl bg-mist border border-hairline space-y-1">
+              <p class="font-display font-bold text-sm text-ocean-navy">2. Upload &amp; Save Own PDFs</p>
+              <p class="text-slate-600">Audit real Letters of Credit, Invoices, Packing Lists, and B/Ls and reload past audits anytime.</p>
+            </div>
+            <div class="p-4 rounded-xl bg-mist border border-hairline space-y-1">
+              <p class="font-display font-bold text-sm text-ocean-navy">3. Always Free Core Access</p>
+              <p class="text-slate-600">Zero subscription fees, zero banking-document retention in Gemini, and instant PDF dossier exports.</p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 pt-2">
+            <button type="button" data-open-auth="register" class="btn-tactile min-h-[46px] px-6 rounded-lg bg-brand hover:bg-brand-hover text-white text-sm font-semibold">Create Free Account</button>
+            <button type="button" data-open-auth="login" class="btn-tactile min-h-[46px] px-5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-sm font-semibold">Sign In</button>
+            <button type="button" id="ws-demo-login" class="btn-tactile min-h-[46px] px-5 rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-sm font-semibold">Instant Demo Account</button>
+          </div>
+        </section>
+      </div>`;
+  }
+
+  const u = state.auth.user;
+  const focusSet = new Set(u.focus_areas || []);
+  const audits = state.workspaceAudits || [];
+
+  return `
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-hairline pb-5">
+        <div class="space-y-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2.5 py-0.5 rounded-full bg-brand-soft text-brand text-xs font-semibold">${escapeHtml(ROLE_LABELS[u.trade_role] || u.trade_role)}</span>
+            ${u.is_demo ? `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-semibold">Demo Workspace</span>` : ""}
+          </div>
+          <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">
+            ${escapeHtml(u.full_name)} &middot; ${escapeHtml(u.company_name)}
+          </h1>
+          <p class="text-sm text-slate-600">${escapeHtml(u.email)} &middot; Primary corridor: ${escapeHtml(u.default_corridor)}</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <a href="/workbench" data-nav="/workbench" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold inline-flex items-center">
+            Upload New PDFs
+          </a>
+          <button type="button" data-logout-btn class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">
+            Sign Out
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <!-- Saved Shipment Audits (SQLite Persisted) -->
+        <section class="lg:col-span-7 card-surface p-6 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-hairline">
+            <div>
+              <h2 class="font-display font-bold text-base text-ocean-navy">Saved Shipment Audits (${audits.length})</h2>
+              <p class="text-xs text-slate-500">Your uploaded and saved shipment reports persist safely in your personal workspace.</p>
+            </div>
+            <button type="button" id="ws-save-current" ${state.savingWorkspaceAudit ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold">
+              ${state.savingWorkspaceAudit ? "Saving…" : "Save Active Shipment"}
+            </button>
+          </div>
+
+          ${
+            state.workspaceLoading
+              ? `<progress class="pipeline-progress" aria-label="Loading saved audits"></progress>`
+              : audits.length
+              ? `<ul class="space-y-2.5">
+                  ${audits
+                    .map((a) => {
+                      const pill =
+                        a.status === "CLEAR" ? "bg-emerald-100 text-emerald-800" : a.status === "WARNING" ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800";
+                      const lbl = a.status === "CLEAR" ? "Bank-Ready" : a.status === "WARNING" ? "Review" : "Hold";
+                      return `
+                        <li class="p-4 rounded-xl bg-mist border border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div class="min-w-0 space-y-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${pill}">${lbl}</span>
+                              <span class="font-semibold text-sm text-ocean-navy truncate">${escapeHtml(a.label)}</span>
+                            </div>
+                            <p class="text-xs text-slate-600 font-mono tabular-nums">
+                              LC ${escapeHtml(a.lc_number)} &middot; ${Number(a.discrepancy_count || 0)} issue(s) &middot; ${fmtMoney(a.exposure_usd, "USD")} exposure &middot; ${escapeHtml(a.created_at_utc.slice(0, 10))}
+                            </p>
+                          </div>
+                          <div class="flex items-center gap-2 shrink-0">
+                            <button type="button" data-ws-open="${escapeHtml(a.id)}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Open</button>
+                            <button type="button" data-ws-delete="${escapeHtml(a.id)}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg border border-hairline bg-white hover:border-red-300 hover:text-red-700 text-slate-600 text-xs font-semibold">Delete</button>
+                          </div>
+                        </li>`;
+                    })
+                    .join("")}
+                </ul>`
+              : `<div class="p-6 rounded-xl bg-mist border border-hairline text-center space-y-2">
+                  <p class="font-semibold text-sm text-ocean-navy">No saved shipment audits yet</p>
+                  <p class="text-xs text-slate-600">Click <strong>Save Active Shipment</strong> above or upload your own shipping PDFs in Document Audit to build your history.</p>
+                </div>`
+          }
+        </section>
+
+        <!-- Personalized Role & Requirements Preferences Form -->
+        <section class="lg:col-span-5 card-surface p-6 space-y-4">
+          <div class="pb-3 border-b border-hairline">
+            <h2 class="font-display font-bold text-base text-ocean-navy">Your Role &amp; Workflow Preferences</h2>
+            <p class="text-xs text-slate-500">ClearPort adapts checklists, trade savings, and AI Copilot answers to these settings.</p>
+          </div>
+          <form id="ws-profile-form" class="space-y-3.5 text-xs">
+            <div class="space-y-1">
+              <label for="ws-name" class="font-medium text-slate-700 block">Full Name</label>
+              <input id="ws-name" type="text" autocomplete="name" required value="${escapeHtml(u.full_name)}" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+            </div>
+            <div class="space-y-1">
+              <label for="ws-company" class="font-medium text-slate-700 block">Company Name</label>
+              <input id="ws-company" type="text" autocomplete="organization" required value="${escapeHtml(u.company_name)}" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label for="ws-role" class="font-medium text-slate-700 block">Who are you?</label>
+                <select id="ws-role" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs">
+                  ${Object.entries(ROLE_LABELS)
+                    .map(([k, v]) => `<option value="${k}" ${u.trade_role === k ? "selected" : ""}>${escapeHtml(v)}</option>`)
+                    .join("")}
+                </select>
+              </div>
+              <div class="space-y-1">
+                <label for="ws-currency" class="font-medium text-slate-700 block">Preferred Currency</label>
+                <select id="ws-currency" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs">
+                  ${["USD", "EUR", "INR"].map((ccy) => `<option value="${ccy}" ${u.preferred_currency === ccy ? "selected" : ""}>${ccy}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="space-y-1">
+              <label for="ws-corridor" class="font-medium text-slate-700 block">Primary Trade Corridor</label>
+              <select id="ws-corridor" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs">
+                ${CORRIDOR_OPTIONS.map((cor) => `<option value="${escapeHtml(cor)}" ${u.default_corridor === cor ? "selected" : ""}>${escapeHtml(cor)}</option>`).join("")}
+              </select>
+            </div>
+            <fieldset class="space-y-2">
+              <legend class="font-medium text-slate-700">Your Priorities</legend>
+              <div class="flex flex-wrap gap-2">
+                ${FOCUS_OPTIONS.map(
+                  (opt) => `
+                  <label class="inline-flex items-center gap-2 min-h-[40px] px-3 rounded-lg border border-hairline bg-mist text-xs text-ocean-navy cursor-pointer">
+                    <input type="checkbox" name="ws-focus" value="${escapeHtml(opt)}" ${focusSet.has(opt) ? "checked" : ""} class="w-4 h-4 accent-blue-600" />
+                    <span>${escapeHtml(opt)}</span>
+                  </label>`
+                ).join("")}
+              </div>
+            </fieldset>
+            <button type="submit" ${state.profileSaving ? "disabled" : ""} class="btn-tactile w-full min-h-[44px] rounded-lg bg-brand hover:bg-brand-hover text-white text-xs sm:text-sm font-semibold">
+              ${state.profileSaving ? "Saving Preferences…" : "Save Workspace Preferences"}
+            </button>
+          </form>
+        </section>
+      </div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
 // Root Render & Event Wiring
 // ---------------------------------------------------------------------------
 
@@ -2950,6 +3432,7 @@ function render() {
   else if (state.route === "/workbench") root.innerHTML = viewWorkbench();
   else if (state.route === "/ports" || state.route === "/trade-intel") root.innerHTML = globalErr + viewPorts();
   else if (state.route === "/savings") root.innerHTML = globalErr + viewSavings();
+  else if (state.route === "/workspace") root.innerHTML = globalErr + viewWorkspace();
   else if (isDeveloperRoute(state.route)) root.innerHTML = globalErr + viewDevelopers();
   else root.innerHTML = globalErr + viewOverview();
 
@@ -3337,10 +3820,652 @@ function bindDynamicHandlers(root) {
   root.querySelectorAll("[data-sdk-lang]").forEach((btn) => {
     btn.addEventListener("click", () => { state.apiSnippetLang = btn.dataset.sdkLang; render(); });
   });
+  root.querySelectorAll("[data-open-auth]").forEach((btn) => {
+    btn.addEventListener("click", () => openAuthDialog(btn.dataset.openAuth || "login"));
+  });
+  root.querySelectorAll("[data-logout-btn]").forEach((btn) => {
+    btn.addEventListener("click", () => runLogout());
+  });
+  root.querySelectorAll("[data-open-copilot]").forEach((btn) => {
+    btn.addEventListener("click", () => openCopilotDialog());
+  });
+  root.querySelectorAll("[data-ask-ai]").forEach((btn) => {
+    btn.addEventListener("click", () => openCopilotDialog(btn.dataset.askAi, { autoSend: true }));
+  });
+  root.querySelectorAll("[data-savings-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.savingsFilter = btn.dataset.savingsFilter || "ALL";
+      render();
+    });
+  });
+
+  root.querySelector("#wb-save-workspace")?.addEventListener("click", () => {
+    if (!state.auth.authenticated) {
+      openAuthDialog("register", "Create a free workspace to save this shipment audit and access it anytime.");
+      return;
+    }
+    saveActiveAuditToWorkspace();
+  });
+  root.querySelector("#ws-save-current")?.addEventListener("click", saveActiveAuditToWorkspace);
+  root.querySelector("#ws-demo-login")?.addEventListener("click", runDemoLogin);
+  root.querySelectorAll("[data-ws-open]").forEach((btn) => {
+    btn.addEventListener("click", () => openSavedWorkspaceAudit(btn.dataset.wsOpen));
+  });
+  root.querySelectorAll("[data-ws-delete]").forEach((btn) => {
+    btn.addEventListener("click", () => deleteSavedWorkspaceAudit(btn.dataset.wsDelete));
+  });
+  root.querySelector("#ws-profile-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveProfilePreferences(root);
+  });
+
   const copyResp = root.querySelector("#api-copy-resp");
   if (copyResp) copyResp.addEventListener("click", () => copyBtnFeedback(copyResp, JSON.stringify(state.apiConsoleResult?.json || {}, null, 2)));
   const copySnip = root.querySelector("#api-copy-snippet");
   if (copySnip) copySnip.addEventListener("click", () => copyBtnFeedback(copySnip, getSdkSnippet(state.apiSnippetLang)));
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Cost Auth, Personalized Workspace & Voice/Text AI Trade Copilot
+// ---------------------------------------------------------------------------
+
+function applyUserPreferencesToUi(user) {
+  if (!user) return;
+  if (user.trade_role === "buyer") state.role = "buyer";
+  else state.role = "seller";
+}
+
+function setAuthError(msg) {
+  const box = document.getElementById("auth-error-box");
+  if (!box) return;
+  if (!msg) {
+    box.textContent = "";
+    box.classList.add("hidden");
+  } else {
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  }
+}
+
+function setAuthDialogMode(mode) {
+  state.auth.mode = mode === "register" ? "register" : "login";
+  const loginTab = document.getElementById("auth-tab-login");
+  const regTab = document.getElementById("auth-tab-register");
+  const loginForm = document.getElementById("auth-login-form");
+  const regForm = document.getElementById("auth-register-form");
+  const isReg = state.auth.mode === "register";
+  loginTab?.setAttribute("aria-selected", String(!isReg));
+  regTab?.setAttribute("aria-selected", String(isReg));
+  loginForm?.classList.toggle("hidden", isReg);
+  regForm?.classList.toggle("hidden", !isReg);
+  setAuthError("");
+}
+
+function openAuthDialog(mode = "login", customSubtitle = null) {
+  const dlg = document.getElementById("auth-dialog");
+  if (!dlg) return;
+  const sub = document.getElementById("auth-dialog-subtitle");
+  if (sub) {
+    sub.textContent =
+      customSubtitle ||
+      "Free workspace tailored to your role — upload your own PDFs and save shipments.";
+  }
+  setAuthDialogMode(mode);
+  if (!dlg.open) dlg.showModal();
+  const focusTarget = document.getElementById(mode === "register" ? "reg-name" : "login-email");
+  focusTarget?.focus();
+}
+
+async function fetchAuthSession() {
+  try {
+    const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.auth.loaded = true;
+    state.auth.authenticated = Boolean(data.authenticated && data.user);
+    state.auth.user = data.user || null;
+    state.auth.savedCount = Number(data.saved_audits_count || 0);
+    if (state.auth.authenticated) {
+      applyUserPreferencesToUi(state.auth.user);
+      loadWorkspaceAudits();
+    }
+    syncChrome();
+    render();
+  } catch {
+    state.auth.loaded = true;
+  }
+}
+
+async function loadWorkspaceAudits() {
+  if (!state.auth.authenticated) {
+    state.workspaceAudits = [];
+    return;
+  }
+  state.workspaceLoading = true;
+  if (state.route === "/workspace") render();
+  try {
+    const res = await fetch("/api/workspace/audits", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const rows = await res.json();
+    state.workspaceAudits = Array.isArray(rows) ? rows : [];
+    state.auth.savedCount = state.workspaceAudits.length;
+  } finally {
+    state.workspaceLoading = false;
+    syncChrome();
+    if (state.route === "/workspace" || state.route === "/") render();
+  }
+}
+
+async function completeAuthSuccess(data, welcomeToast) {
+  state.auth.authenticated = Boolean(data.authenticated && data.user);
+  state.auth.user = data.user || null;
+  state.auth.savedCount = Number(data.saved_audits_count || 0);
+  applyUserPreferencesToUi(state.auth.user);
+  document.getElementById("auth-dialog")?.close();
+  showToast(welcomeToast, "success");
+  await loadWorkspaceAudits();
+  syncChrome();
+  render();
+}
+
+async function submitLoginForm(e) {
+  e.preventDefault();
+  setAuthError("");
+  const email = document.getElementById("login-email")?.value?.trim() || "";
+  const password = document.getElementById("login-password")?.value || "";
+  if (!email || !password) {
+    setAuthError("Please enter both your work email and password.");
+    return;
+  }
+  const btn = document.getElementById("auth-login-submit");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "Sign-in failed."));
+    document.getElementById("auth-login-form")?.reset();
+    await completeAuthSuccess(data, `Welcome back, ${data.user.full_name}.`);
+  } catch (err) {
+    setAuthError(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitRegisterForm(e) {
+  e.preventDefault();
+  setAuthError("");
+  const full_name = document.getElementById("reg-name")?.value?.trim() || "";
+  const company_name = document.getElementById("reg-company")?.value?.trim() || "";
+  const email = document.getElementById("reg-email")?.value?.trim() || "";
+  const password = document.getElementById("reg-password")?.value || "";
+  const trade_role = document.getElementById("reg-role")?.value || "seller";
+  const default_corridor = document.getElementById("reg-corridor")?.value || CORRIDOR_OPTIONS[0];
+  const focus_areas = Array.from(document.querySelectorAll('input[name="reg-focus"]:checked')).map((el) => el.value);
+
+  if (full_name.length < 2 || company_name.length < 2 || !email || password.length < 8) {
+    setAuthError("Please enter your name, company, valid email, and a password of at least 8 characters.");
+    return;
+  }
+  const btn = document.getElementById("auth-register-submit");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/auth/register", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name,
+        company_name,
+        email,
+        password,
+        trade_role,
+        default_corridor,
+        focus_areas,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "Could not create account."));
+    document.getElementById("auth-register-form")?.reset();
+    await completeAuthSuccess(
+      data,
+      `Workspace created for ${data.user.company_name} (${ROLE_LABELS[data.user.trade_role] || data.user.trade_role}).`
+    );
+  } catch (err) {
+    setAuthError(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function runDemoLogin() {
+  setAuthError("");
+  try {
+    const res = await fetch("/api/auth/demo-login", { method: "POST", credentials: "same-origin" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "Demo sign-in failed."));
+    await completeAuthSuccess(data, `Signed in to ${data.user.company_name} demo workspace.`);
+  } catch (err) {
+    setAuthError(err.message);
+    showToast(err.message, "error");
+  }
+}
+
+async function runLogout() {
+  try {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+  } finally {
+    state.auth.authenticated = false;
+    state.auth.user = null;
+    state.auth.savedCount = 0;
+    state.workspaceAudits = [];
+    showToast("Signed out cleanly. You are back in guest preview mode.", "info");
+    syncChrome();
+    render();
+  }
+}
+
+async function saveProfilePreferences(root) {
+  if (!state.auth.authenticated) return;
+  const payload = {
+    full_name: root.querySelector("#ws-name")?.value?.trim(),
+    company_name: root.querySelector("#ws-company")?.value?.trim(),
+    trade_role: root.querySelector("#ws-role")?.value,
+    preferred_currency: root.querySelector("#ws-currency")?.value,
+    default_corridor: root.querySelector("#ws-corridor")?.value,
+    focus_areas: Array.from(root.querySelectorAll('input[name="ws-focus"]:checked')).map((el) => el.value),
+  };
+  if (!payload.full_name || payload.full_name.length < 2 || !payload.company_name || payload.company_name.length < 2) {
+    showToast("Please enter both your full name and company name.", "warn");
+    return;
+  }
+  state.profileSaving = true;
+  render();
+  try {
+    const res = await fetch("/api/auth/profile", {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "Could not update preferences."));
+    state.auth.user = data.user;
+    applyUserPreferencesToUi(state.auth.user);
+    showToast("Workspace preferences saved and applied across ClearPort.", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.profileSaving = false;
+    syncChrome();
+    render();
+  }
+}
+
+async function saveActiveAuditToWorkspace() {
+  if (!state.auth.authenticated || !state.report) return;
+  state.savingWorkspaceAudit = true;
+  render();
+  try {
+    const c = deriveCorridor(state.report);
+    const label = `${c.originShort} to ${c.destShort} (${c.lcNumber})`;
+    const res = await fetch("/api/workspace/audits", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label, report: state.report }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "Could not save audit."));
+    await loadWorkspaceAudits();
+    showToast("Shipment audit saved to your personal workspace.", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.savingWorkspaceAudit = false;
+    render();
+  }
+}
+
+async function openSavedWorkspaceAudit(auditId) {
+  try {
+    const res = await fetch(`/api/workspace/audits/${encodeURIComponent(auditId)}`, { credentials: "same-origin" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "Could not load saved audit."));
+    state.report = data.report;
+    state.simulatedResolvedIds.clear();
+    state.reauditDraft = initBundleEditDraft(data.report.extracted_bundle, false);
+    state.sandboxDraft = initBundleEditDraft(data.report.extracted_bundle, false);
+    state.sandboxReport = data.report;
+    syncTradeIntelFromActiveReport({ silent: true });
+    state.workbenchTab = "redlines";
+    showToast(`Loaded saved audit: ${data.label}`, "success");
+    setRoute("/workbench");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function deleteSavedWorkspaceAudit(auditId) {
+  try {
+    const res = await fetch(`/api/workspace/audits/${encodeURIComponent(auditId)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    });
+    if (!res.ok && res.status !== 204) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(formatApiError(res.status, data.detail, "Could not delete saved audit."));
+    }
+    await loadWorkspaceAudits();
+    showToast("Saved audit removed from workspace.", "info");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+// --- ClearPort AI Trade Copilot (Text + Browser Voice Input & Readout) ---
+
+function buildShipmentContextForCopilot() {
+  const report = state.report;
+  const eff = getEffectiveMetrics();
+  if (!report || !eff) return null;
+  const c = deriveCorridor(report);
+  const liveDem = computeClientDemurrage(state.routeIntelForm);
+  return {
+    lc_number: c.lcNumber,
+    origin_port: c.originRaw,
+    destination_port: c.destRaw,
+    incoterm: c.incotermCode,
+    currency: c.currency,
+    shipment_value: Number(c.amount || 0),
+    hs_code: c.hsCode,
+    audit_status: eff.status,
+    discrepancy_count: eff.active.length,
+    total_exposure_usd: Number(eff.totalExposure || 0),
+    delay_days: Number(state.routeIntelForm.delay_days || 0),
+    estimated_delay_cost_inr: Math.round(liveDem.totalInr),
+    discrepancies: eff.active.slice(0, 8).map((d) => ({
+      id: d.id,
+      severity: d.severity,
+      title: d.title,
+      rule_ref: d.rule_ref,
+      recommended_fix: d.recommended_fix,
+    })),
+  };
+}
+
+function getCopilotStarterPrompts() {
+  const role = state.auth.user?.trade_role || state.role;
+  const eff = getEffectiveMetrics();
+  if (role === "buyer") {
+    return [
+      "What document risks should I verify before authorizing bank payment?",
+      "How can I prevent destination port demurrage on this shipment?",
+      "Should I buy under FOB or CIF to save money and reduce risk?",
+    ];
+  }
+  if (eff && eff.active.length > 0) {
+    return [
+      "Explain in plain English why the bank will reject my documents right now",
+      "How do I save maximum money on this container?",
+      "Draft a polite message to my buyer about the 2-day shipment delay",
+    ];
+  }
+  return [
+    "How can I cut shipping, duty, and insurance costs on my next container?",
+    "Compare FOB vs CIF for my trade corridor",
+    "What documents do I need to claim full Indian RoDTEP duty remission?",
+  ];
+}
+
+function speakCopilotReply(text) {
+  if (!state.copilot.ttsEnabled || !("speechSynthesis" in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utt = new SpeechSynthesisUtterance(String(text || "").slice(0, 900));
+    utt.rate = 1.02;
+    window.speechSynthesis.speak(utt);
+  } catch {
+    // Graceful no-op if speech synthesis is unavailable.
+  }
+}
+
+function renderCopilotMessages() {
+  const host = document.getElementById("copilot-messages");
+  const ctxLine = document.getElementById("copilot-context-line");
+  if (!host) return;
+  const eff = getEffectiveMetrics();
+  const c = deriveCorridor(state.report);
+  const activeRole = state.auth.user?.trade_role || state.role;
+  if (ctxLine) {
+    ctxLine.textContent = `${c.originShort} -> ${c.destShort} · ${eff ? `${eff.active.length} issue(s)` : "Sample"} · ${ROLE_LABELS[activeRole] || "Exporter"}`;
+  }
+
+  const starters = getCopilotStarterPrompts();
+  const parts = [];
+
+  if (state.copilot.messages.length === 0) {
+    const greetingName = state.auth.user ? `, ${state.auth.user.full_name.split(/\s+/)[0]}` : "";
+    parts.push(`
+      <div class="rounded-xl bg-white border border-hairline p-4 space-y-3">
+        <p class="text-sm font-semibold text-ocean-navy">Hi${escapeHtml(greetingName)} — ask me anything about your shipment, LC rules, port delays, or cost savings.</p>
+        <p class="text-xs text-slate-600 leading-relaxed">Type a question or tap the microphone button below to talk. I already know your active ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)} dossier.</p>
+        <div class="flex flex-col gap-2 pt-1">
+          ${starters
+            .map(
+              (q) => `<button type="button" data-copilot-chip="${escapeHtml(q)}" class="btn-tactile text-left min-h-[44px] px-3 py-2 rounded-lg bg-mist hover:bg-brand-soft border border-hairline hover:border-brand text-xs font-medium text-ocean-navy">${escapeHtml(q)}</button>`
+            )
+            .join("")}
+        </div>
+      </div>`);
+  } else {
+    for (const m of state.copilot.messages) {
+      if (m.role === "user") {
+        parts.push(`
+          <div class="flex justify-end">
+            <div class="max-w-[85%] rounded-2xl rounded-br-sm bg-brand text-white px-4 py-2.5 text-sm leading-relaxed">
+              ${escapeHtml(m.content)}
+            </div>
+          </div>`);
+      } else {
+        const actionsHtml = (m.actions || []).length
+          ? `<div class="flex flex-wrap gap-1.5 pt-2">
+              ${m.actions
+                .map(
+                  (a) => `<button type="button" data-copilot-go-route="${escapeHtml(a.route)}" data-copilot-go-tab="${escapeHtml(a.tab || "")}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-brand-soft hover:bg-brand text-brand hover:text-white text-xs font-semibold">${escapeHtml(a.label)}</button>`
+                )
+                .join("")}
+            </div>`
+          : "";
+        const followHtml = (m.followUps || []).length
+          ? `<div class="flex flex-wrap gap-1.5 pt-2 border-t border-hairline">
+              ${m.followUps
+                .map(
+                  (q) => `<button type="button" data-copilot-chip="${escapeHtml(q)}" class="btn-tactile text-left min-h-[44px] sm:min-h-[36px] px-2.5 py-1 rounded-md bg-mist hover:bg-brand-soft border border-hairline text-[11px] font-medium text-ocean-navy">${escapeHtml(q)}</button>`
+                )
+                .join("")}
+            </div>`
+          : "";
+        const validSources = (m.sources || []).map((s) => ({ ...s, safeUrl: safeHttpUrl(s.url) })).filter((s) => s.safeUrl);
+        const sourcesHtml = validSources.length
+          ? `<div class="pt-2 border-t border-hairline space-y-1">
+              <p class="text-[11px] font-semibold text-slate-500">Live web sources (${validSources.length})</p>
+              <div class="flex flex-wrap gap-1.5">
+                ${validSources
+                  .slice(0, 4)
+                  .map(
+                    (s) => `<a href="${escapeHtml(s.safeUrl)}" target="_blank" rel="noopener noreferrer" class="text-[11px] text-brand hover:underline truncate max-w-[200px]">${escapeHtml(s.title)}</a>`
+                  )
+                  .join(" &middot; ")}
+              </div>
+            </div>`
+          : "";
+
+        parts.push(`
+          <div class="rounded-xl bg-white border border-hairline p-4 space-y-2 text-sm text-slate-800 leading-relaxed">
+            <div class="whitespace-pre-wrap break-words">${escapeHtml(m.content)}</div>
+            ${actionsHtml}
+            ${sourcesHtml}
+            ${followHtml}
+          </div>`);
+      }
+    }
+  }
+
+  if (state.copilot.busy) {
+    parts.push(`
+      <div class="rounded-xl bg-white border border-brand-border p-4 space-y-2">
+        <p class="text-xs font-medium text-ocean-navy">${state.copilot.liveSearch ? "Searching live trade sources & drafting answer…" : "ClearPort AI is thinking…"}</p>
+        <progress class="pipeline-progress" aria-label="ClearPort AI responding"></progress>
+      </div>`);
+  }
+
+  host.innerHTML = parts.join("");
+  host.scrollTop = host.scrollHeight;
+
+  host.querySelectorAll("[data-copilot-chip]").forEach((btn) => {
+    btn.addEventListener("click", () => sendCopilotMessage(btn.dataset.copilotChip));
+  });
+  const ALLOWED_WB_TABS = new Set(["redlines", "reaudit", "pdf", "matrix", "proofs", "email", "json"]);
+  host.querySelectorAll("[data-copilot-go-route]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const route = btn.dataset.copilotGoRoute || "/";
+      const tab = btn.dataset.copilotGoTab || "";
+      if (route === "/workbench" && ALLOWED_WB_TABS.has(tab)) state.workbenchTab = tab;
+      document.getElementById("copilot-dialog")?.close();
+      setRoute(route);
+    });
+  });
+}
+
+function openCopilotDialog(prefillPrompt = null, { autoSend = false } = {}) {
+  const dlg = document.getElementById("copilot-dialog");
+  if (!dlg) return;
+  document.getElementById("mobile-nav-dialog")?.close();
+  renderCopilotMessages();
+  if (!dlg.open) dlg.showModal();
+  const inp = document.getElementById("copilot-input");
+  if (prefillPrompt && inp) {
+    if (autoSend) {
+      inp.value = "";
+      sendCopilotMessage(prefillPrompt);
+    } else {
+      inp.value = prefillPrompt;
+      inp.focus();
+    }
+  } else {
+    inp?.focus();
+  }
+}
+
+async function sendCopilotMessage(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text || state.copilot.busy) return;
+  const history = state.copilot.messages.slice(-6).map((m) => ({ role: m.role, content: m.content }));
+  state.copilot.messages.push({ role: "user", content: text });
+  state.copilot.busy = true;
+  renderCopilotMessages();
+
+  const sendBtn = document.getElementById("copilot-send-btn");
+  if (sendBtn) sendBtn.disabled = true;
+
+  try {
+    const res = await fetch("/api/copilot/chat", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: text,
+        history,
+        user_role: state.auth.user?.trade_role || state.role,
+        company_name: state.auth.user?.company_name || null,
+        focus_areas: state.auth.user?.focus_areas || [],
+        active_route: state.route,
+        use_live_search: Boolean(state.copilot.liveSearch),
+        shipment_context: buildShipmentContextForCopilot(),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(formatApiError(res.status, data.detail, "ClearPort AI could not answer right now."));
+    state.copilot.messages.push({
+      role: "assistant",
+      content: data.reply,
+      actions: data.suggested_actions || [],
+      followUps: data.follow_up_questions || [],
+      sources: data.sources || [],
+    });
+    speakCopilotReply(data.reply);
+  } catch (err) {
+    state.copilot.messages.push({
+      role: "assistant",
+      content: `Sorry, I ran into a temporary issue: ${err.message}`,
+      actions: [],
+      followUps: [text],
+      sources: [],
+    });
+  } finally {
+    state.copilot.busy = false;
+    if (sendBtn) sendBtn.disabled = false;
+    renderCopilotMessages();
+  }
+}
+
+function setupCopilotVoice() {
+  const micBtn = document.getElementById("copilot-mic-btn");
+  const statusEl = document.getElementById("copilot-voice-status");
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!micBtn) return;
+  if (!SpeechRec) {
+    micBtn.classList.add("hidden");
+    return;
+  }
+
+  const stopListening = () => {
+    state.copilot.listening = false;
+    micBtn.classList.remove("copilot-mic-active");
+    statusEl?.classList.add("hidden");
+  };
+
+  micBtn.addEventListener("click", () => {
+    if (state.copilot.listening && state.copilot.recognition) {
+      state.copilot.recognition.stop();
+      stopListening();
+      return;
+    }
+    const rec = new SpeechRec();
+    rec.lang = "en-US";
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    state.copilot.recognition = rec;
+    state.copilot.listening = true;
+    micBtn.classList.add("copilot-mic-active");
+    statusEl?.classList.remove("hidden");
+
+    rec.onresult = (event) => {
+      const spoken = event.results?.[0]?.[0]?.transcript?.trim();
+      stopListening();
+      if (spoken) {
+        const inp = document.getElementById("copilot-input");
+        if (inp) inp.value = spoken;
+        sendCopilotMessage(spoken);
+      }
+    };
+    rec.onerror = () => {
+      stopListening();
+      showToast("Microphone unavailable or permission denied — you can type your question below.", "warn");
+    };
+    rec.onend = () => stopListening();
+    try {
+      rec.start();
+    } catch {
+      stopListening();
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -3352,7 +4477,10 @@ const COMMANDS = [
   { group: "Navigate", label: "Track Shipment (6-Stage Lifecycle)", hint: "/tracker", run: () => setRoute("/tracker") },
   { group: "Navigate", label: "Document Audit & Inline Fixes", hint: "/workbench", run: () => setRoute("/workbench") },
   { group: "Navigate", label: "Ports, Routes & Demurrage", hint: "/ports", run: () => setRoute("/ports") },
-  { group: "Navigate", label: "Cost, Marine Insurance & Incoterms", hint: "/savings", run: () => setRoute("/savings") },
+  { group: "Navigate", label: "Cost Savings Explorer & Insurance", hint: "/savings", run: () => setRoute("/savings") },
+  { group: "Account", label: "My Workspace & Saved Audits", hint: "/workspace", run: () => setRoute("/workspace") },
+  { group: "Account", label: "Sign In / Create Free Account", hint: "Auth", run: () => openAuthDialog("register") },
+  { group: "AI", label: "Talk to ClearPort AI Copilot", hint: "Copilot", run: () => openCopilotDialog() },
   { group: "Role", label: "Switch to Exporter (Seller) View", hint: "Seller", run: () => setRole("seller") },
   { group: "Role", label: "Switch to Importer (Buyer) View", hint: "Buyer", run: () => setRole("buyer") },
   { group: "Actions", label: "Download Bank-Ready PDF Report", hint: "PDF", run: () => downloadAuditPdfReport() },
@@ -3436,6 +4564,50 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.querySelectorAll("[data-download-pdf]").forEach((btn) => btn.addEventListener("click", downloadAuditPdfReport));
   document.querySelectorAll("[data-open-cmd]").forEach((btn) => btn.addEventListener("click", openCommandPalette));
+  document.querySelectorAll("[data-open-copilot]").forEach((btn) => btn.addEventListener("click", () => openCopilotDialog()));
+  document.querySelectorAll("[data-auth-mode]").forEach((btn) => btn.addEventListener("click", () => setAuthDialogMode(btn.dataset.authMode)));
+  document.querySelectorAll("[data-toggle-pw]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const inp = document.getElementById(btn.dataset.togglePw);
+      if (!inp) return;
+      const showing = inp.type === "text";
+      inp.type = showing ? "password" : "text";
+      btn.textContent = showing ? "Show" : "Hide";
+      btn.setAttribute("aria-label", showing ? "Show password" : "Hide password");
+    });
+  });
+
+  document.getElementById("auth-login-form")?.addEventListener("submit", submitLoginForm);
+  document.getElementById("auth-register-form")?.addEventListener("submit", submitRegisterForm);
+  document.getElementById("auth-demo-btn")?.addEventListener("click", runDemoLogin);
+
+  document.getElementById("copilot-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (state.copilot.busy) return;
+    const inp = document.getElementById("copilot-input");
+    if (!inp) return;
+    const text = inp.value;
+    if (!text.trim()) return;
+    inp.value = "";
+    sendCopilotMessage(text);
+  });
+  document.getElementById("copilot-live-search")?.addEventListener("change", (e) => {
+    state.copilot.liveSearch = Boolean(e.target.checked);
+  });
+  document.getElementById("copilot-tts-toggle")?.addEventListener("click", (e) => {
+    state.copilot.ttsEnabled = !state.copilot.ttsEnabled;
+    const btn = e.currentTarget;
+    btn.setAttribute("aria-pressed", String(state.copilot.ttsEnabled));
+    btn.classList.toggle("bg-brand", state.copilot.ttsEnabled);
+    if (!state.copilot.ttsEnabled && "speechSynthesis" in window) window.speechSynthesis.cancel();
+    showToast(state.copilot.ttsEnabled ? "Voice readout enabled for AI replies." : "Voice readout turned off.", "info");
+  });
+  document.getElementById("copilot-clear-btn")?.addEventListener("click", () => {
+    state.copilot.messages = [];
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    renderCopilotMessages();
+  });
+  setupCopilotVoice();
 
   const cmdInput = document.getElementById("cmd-input");
   cmdInput?.addEventListener("input", (e) => renderCmdList(e.target.value));
@@ -3469,6 +4641,7 @@ document.addEventListener("DOMContentLoaded", () => {
   syncChrome();
   render();
   fetchHealth();
+  fetchAuthSession();
   fetchRulesCatalog();
   loadSamplePacket("trapped");
 });

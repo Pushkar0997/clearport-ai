@@ -2,8 +2,10 @@
 
 Feature overview & use cases:
 - Serves the enterprise multi-view ClearPort SPA (`/`, `/tracker`, `/workbench`, `/ports`,
-  `/savings`, `/trade-intel`, `/developers`, `/documents`, `/rules`, `/api-console`) alongside
-  versioned static assets and sample PDFs.
+  `/savings`, `/workspace`, `/trade-intel`, `/developers`, `/documents`, `/rules`, `/api-console`)
+  alongside versioned static assets and sample PDFs.
+- Zero-cost SQLite authentication & personalized workspaces (`/api/auth/*`, `/api/workspace/audits/*`).
+- Conversational AI Trade Copilot (`POST /api/copilot/chat`) with live Gemini 4 + optional Google Search.
 - Layer 1 + Layer 2 PDF audit endpoints (`GET /api/sample-packet`, `POST /api/audit`)
   with bounded chunked streaming, HTTP 422 Non-Trade PDF Guard, and 429/503 retry/fallback.
 - Closed-loop inline Fix & Re-Audit (`POST /api/reaudit`) and direct rule verification
@@ -22,10 +24,30 @@ from datetime import date
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 
+from backend.auth import (
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_DAYS,
+    AuthError,
+    DuplicateEmailError,
+    InvalidCredentialsError,
+    NotFoundError,
+    authenticate_user,
+    count_user_audits,
+    delete_user_audit,
+    get_user_audit,
+    get_user_by_session_token,
+    init_auth_db,
+    list_user_audits,
+    login_demo_account,
+    register_user,
+    revoke_session_token,
+    save_user_audit,
+    update_user_profile,
+)
 from backend.config import (
     BASE_DIR,
     MAX_FILE_BYTES,
@@ -43,6 +65,7 @@ from backend.config import (
     is_mock_fallback_enabled,
     log_function_call,
 )
+from backend.copilot import CopilotError, run_copilot_chat
 from backend.extractor import (
     MAX_UPLOAD_FILES,
     ExtractionError,
@@ -56,16 +79,26 @@ from backend.extractor import (
 from backend.report_pdf import generate_audit_report_pdf, safe_pdf_download_name
 from backend.schemas import (
     AuditReport,
+    AuthSessionResponse,
+    CopilotChatRequest,
+    CopilotChatResponse,
     DocumentBundle,
     DocumentDigest,
+    LoginRequest,
+    ProfileUpdateRequest,
     ReauditRequest,
+    RegisterRequest,
     RouteIntelRequest,
     RouteIntelResponse,
     RuleDefinition,
     SamplePacketMetadata,
     SamplePacketResponse,
+    SaveAuditRequest,
+    SavedAuditDetail,
+    SavedAuditSummary,
     TradeAdvisoryRequest,
     TradeAdvisoryResponse,
+    UserProfile,
 )
 from backend.trade_intel import (
     TradeIntelError,
@@ -111,9 +144,49 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_cors_origins(),
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+init_auth_db()
+
+
+def _is_https_request(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or proto == "https"
+
+
+def _set_session_cookie(response: Response, request: Request, raw_token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_token,
+        max_age=SESSION_TTL_DAYS * 86400,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response, request: Request) -> None:
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+    )
+
+
+def _require_authenticated_user(request: Request) -> UserProfile:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    user = get_user_by_session_token(token)
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Please sign in or create a free ClearPort account to access your workspace.",
+        )
+    return user
 
 
 async def _read_bounded_uploads(files: list[UploadFile]) -> list[tuple[str, bytes]]:
@@ -182,6 +255,7 @@ def _compute_sample_digests() -> list[DocumentDigest]:
 @app.get("/workbench", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/ports", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/savings", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/workspace", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/trade-intel", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/developers", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/documents", response_class=HTMLResponse, include_in_schema=False)
@@ -486,7 +560,10 @@ async def trade_intel_advisory(payload: TradeAdvisoryRequest) -> TradeAdvisoryRe
 
 
 @app.post("/api/audit", response_model=AuditReport)
-async def audit_uploaded_pdfs(files: list[UploadFile] = File(...)) -> AuditReport:
+async def audit_uploaded_pdfs(
+    request: Request,
+    files: list[UploadFile] = File(...),
+) -> AuditReport:
     """Accept 1-6 export PDFs, run Gemini 4 multimodal extraction + deterministic UCP 600 audit."""
     started = time.perf_counter()
     pdf_payloads = await _read_bounded_uploads(files)
@@ -519,10 +596,166 @@ async def audit_uploaded_pdfs(files: list[UploadFile] = File(...)) -> AuditRepor
         len(pdf_payloads),
         elapsed_ms,
     )
-    return verify_bundle(
+    report = verify_bundle(
         bundle,
         extraction_mode=extraction_mode,
         model_used=model_used,
         processing_ms=elapsed_ms,
         audit_date=date.today(),
     )
+    user = await asyncio.to_thread(
+        get_user_by_session_token, request.cookies.get(SESSION_COOKIE_NAME)
+    )
+    if user is not None:
+        label = f"Uploaded Audit ({len(pdf_payloads)} PDF{'s' if len(pdf_payloads) != 1 else ''})"
+        await asyncio.to_thread(save_user_audit, user.id, label, report)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Zero-Cost Auth, Personalized Profile & Saved Workspace Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/auth/me", response_model=AuthSessionResponse)
+async def auth_me(request: Request) -> AuthSessionResponse:
+    """Return the active signed-in user session, or authenticated=False for guest preview."""
+    user = await asyncio.to_thread(
+        get_user_by_session_token, request.cookies.get(SESSION_COOKIE_NAME)
+    )
+    if user is None:
+        return AuthSessionResponse(authenticated=False, user=None, saved_audits_count=0)
+    saved_cnt = await asyncio.to_thread(count_user_audits, user.id)
+    return AuthSessionResponse(authenticated=True, user=user, saved_audits_count=saved_cnt)
+
+
+@app.post("/api/auth/register", response_model=AuthSessionResponse, status_code=201)
+async def auth_register(
+    payload: RegisterRequest,
+    request: Request,
+    response: Response,
+) -> AuthSessionResponse:
+    """Create a free personalized ClearPort account and start an HttpOnly session."""
+    log_function_call(
+        logger,
+        "auth_register",
+        trade_role=payload.trade_role,
+        company_name=payload.company_name,
+        focus_count=len(payload.focus_areas),
+    )
+    try:
+        user, token = await asyncio.to_thread(register_user, payload)
+    except DuplicateEmailError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _set_session_cookie(response, request, token)
+    return AuthSessionResponse(authenticated=True, user=user, saved_audits_count=0)
+
+
+@app.post("/api/auth/login", response_model=AuthSessionResponse)
+async def auth_login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+) -> AuthSessionResponse:
+    """Authenticate with email + password and issue an HttpOnly session cookie."""
+    log_function_call(logger, "auth_login", email_domain=payload.email.partition("@")[2])
+    try:
+        user, token = await asyncio.to_thread(authenticate_user, payload.email, payload.password)
+    except InvalidCredentialsError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    _set_session_cookie(response, request, token)
+    saved_cnt = await asyncio.to_thread(count_user_audits, user.id)
+    return AuthSessionResponse(authenticated=True, user=user, saved_audits_count=saved_cnt)
+
+
+@app.post("/api/auth/demo-login", response_model=AuthSessionResponse)
+async def auth_demo_login(request: Request, response: Response) -> AuthSessionResponse:
+    """One-click sign-in to the pre-seeded Sahyadri Precision Components demo workspace."""
+    log_function_call(logger, "auth_demo_login")
+    try:
+        user, token = await asyncio.to_thread(login_demo_account)
+    except AuthError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    _set_session_cookie(response, request, token)
+    saved_cnt = await asyncio.to_thread(count_user_audits, user.id)
+    return AuthSessionResponse(authenticated=True, user=user, saved_audits_count=saved_cnt)
+
+
+@app.post("/api/auth/logout", response_model=AuthSessionResponse)
+async def auth_logout(request: Request, response: Response) -> AuthSessionResponse:
+    """Revoke the active SQLite session and clear the HttpOnly session cookie."""
+    log_function_call(logger, "auth_logout")
+    await asyncio.to_thread(revoke_session_token, request.cookies.get(SESSION_COOKIE_NAME))
+    _clear_session_cookie(response, request)
+    return AuthSessionResponse(authenticated=False, user=None, saved_audits_count=0)
+
+
+@app.patch("/api/auth/profile", response_model=AuthSessionResponse)
+async def auth_update_profile(
+    payload: ProfileUpdateRequest,
+    request: Request,
+) -> AuthSessionResponse:
+    """Update the signed-in user's role, company, corridor, currency, and focus priorities."""
+    user = await asyncio.to_thread(_require_authenticated_user, request)
+    log_function_call(logger, "auth_update_profile", trade_role=payload.trade_role)
+    try:
+        updated = await asyncio.to_thread(update_user_profile, user.id, payload)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    saved_cnt = await asyncio.to_thread(count_user_audits, updated.id)
+    return AuthSessionResponse(authenticated=True, user=updated, saved_audits_count=saved_cnt)
+
+
+@app.get("/api/workspace/audits", response_model=list[SavedAuditSummary])
+async def workspace_list_audits(request: Request) -> list[SavedAuditSummary]:
+    """List saved shipment audits belonging to the authenticated user."""
+    user = await asyncio.to_thread(_require_authenticated_user, request)
+    return await asyncio.to_thread(list_user_audits, user.id)
+
+
+@app.post("/api/workspace/audits", response_model=SavedAuditSummary, status_code=201)
+async def workspace_save_audit(
+    payload: SaveAuditRequest,
+    request: Request,
+) -> SavedAuditSummary:
+    """Save the active or re-verified shipment audit into the signed-in user's workspace."""
+    user = await asyncio.to_thread(_require_authenticated_user, request)
+    log_function_call(logger, "workspace_save_audit", label=payload.label)
+    return await asyncio.to_thread(save_user_audit, user.id, payload.label, payload.report)
+
+
+@app.get("/api/workspace/audits/{audit_id}", response_model=SavedAuditDetail)
+async def workspace_get_audit(audit_id: str, request: Request) -> SavedAuditDetail:
+    """Load a full saved shipment audit owned by the authenticated user."""
+    user = await asyncio.to_thread(_require_authenticated_user, request)
+    try:
+        return await asyncio.to_thread(get_user_audit, user.id, audit_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/workspace/audits/{audit_id}", status_code=204)
+async def workspace_delete_audit(audit_id: str, request: Request) -> Response:
+    """Remove a saved shipment audit owned by the authenticated user."""
+    user = await asyncio.to_thread(_require_authenticated_user, request)
+    try:
+        await asyncio.to_thread(delete_user_audit, user.id, audit_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(status_code=204)
+
+
+# ---------------------------------------------------------------------------
+# Conversational AI Trade Copilot Endpoint (POST /api/copilot/chat)
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/copilot/chat", response_model=CopilotChatResponse)
+async def copilot_chat(payload: CopilotChatRequest) -> CopilotChatResponse:
+    """Conversational Gemini 4 Trade Copilot grounded in active shipment context + optional search."""
+    try:
+        return await asyncio.to_thread(run_copilot_chat, payload)
+    except GeminiTransientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except CopilotError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc

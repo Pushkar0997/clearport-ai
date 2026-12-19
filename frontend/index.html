@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0A2540" />
   <meta
     name="description"
@@ -87,22 +87,22 @@
       <!-- Center Navigation Links (5 Plain-English Customer Destinations) -->
       <nav aria-label="Primary Navigation" class="hidden lg:flex items-center gap-1 h-full">
         <a href="/" data-nav="/" class="top-nav-link">Overview</a>
-        <a href="/tracker" data-nav="/tracker" class="top-nav-link">Track Shipment</a>
+        <a href="/tracker" data-nav="/tracker" class="top-nav-link">Track</a>
         <a href="/workbench" data-nav="/workbench" class="top-nav-link">
           <span>Document Audit</span>
           <span id="nav-audit-badge" class="ml-1.5 px-1.5 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums bg-red-100 text-red-700 hidden">0</span>
         </a>
-        <a href="/ports" data-nav="/ports" class="top-nav-link">Ports &amp; Routes</a>
-        <a href="/savings" data-nav="/savings" class="top-nav-link">Cost &amp; Insurance</a>
+        <a href="/ports" data-nav="/ports" class="top-nav-link">Ports</a>
+        <a href="/savings" data-nav="/savings" class="top-nav-link">Cost Savings</a>
       </nav>
 
-      <!-- Right Controls: Seller / Buyer Role Switch + Primary Action -->
-      <div class="flex items-center gap-2.5 shrink-0">
-        <div role="group" aria-label="Trade role switcher" class="hidden sm:inline-flex items-center bg-mist p-1 rounded-lg border border-hairline">
-          <button type="button" data-set-role="seller" class="role-pill btn-tactile px-3 py-1.5 rounded-md text-xs font-medium min-h-[32px]">
+      <!-- Right Controls: Seller / Buyer Role Switch + Auth / Workspace -->
+      <div class="flex items-center gap-2 shrink-0">
+        <div role="group" aria-label="Trade role switcher" class="hidden xl:inline-flex items-center bg-mist p-1 rounded-lg border border-hairline">
+          <button type="button" data-set-role="seller" class="role-pill btn-tactile px-2.5 py-1 rounded-md text-xs font-medium min-h-[32px]">
             Seller
           </button>
-          <button type="button" data-set-role="buyer" class="role-pill btn-tactile px-3 py-1.5 rounded-md text-xs font-medium min-h-[32px]">
+          <button type="button" data-set-role="buyer" class="role-pill btn-tactile px-2.5 py-1 rounded-md text-xs font-medium min-h-[32px]">
             Buyer
           </button>
         </div>
@@ -120,13 +120,23 @@
           </svg>
         </button>
 
-        <a
-          href="/workbench"
-          data-nav="/workbench"
-          class="btn-tactile inline-flex items-center justify-center min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs sm:text-sm font-semibold whitespace-nowrap"
-        >
-          Audit Documents
-        </a>
+        <div id="nav-auth-slot" class="flex items-center gap-2">
+          <button
+            type="button"
+            data-open-auth="login"
+            class="hidden sm:inline-flex btn-tactile items-center justify-center min-h-[44px] sm:min-h-[40px] px-3 py-2 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs sm:text-sm font-semibold whitespace-nowrap"
+          >
+            Sign in
+          </button>
+          <button
+            type="button"
+            data-open-auth="register"
+            class="btn-tactile inline-flex items-center justify-center min-h-[44px] sm:min-h-[40px] px-3.5 py-2 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs sm:text-sm font-semibold whitespace-nowrap"
+          >
+            <span class="sm:hidden">Account</span>
+            <span class="hidden sm:inline">Create Account</span>
+          </button>
+        </div>
       </div>
     </div>
   </header>
@@ -137,9 +147,9 @@
   <!-- Main View Stage (Swapped cleanly by History API router in /app.js) -->
   <main id="view-root" class="flex-1 min-w-0"></main>
 
-  <!-- Calm Enterprise Footer (Discreet Developers Hub Link for Judges & Engineers) -->
-  <footer class="no-print bg-ocean-deep text-slate-300 border-t border-white/10">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-sm">
+  <!-- Calm Enterprise Footer (Clear of Mobile Tab Bar & Desktop AI Pill) -->
+  <footer class="no-print bg-ocean-deep text-slate-300 border-t border-white/10 pb-24 lg:pb-0">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:pl-8 lg:pr-56 py-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-sm">
       <div class="flex flex-wrap items-center gap-3">
         <span class="font-display font-bold text-white text-base" translate="no">ClearPort</span>
         <span class="text-slate-400 text-xs">Global maritime document compliance, shipment tracking, and route intelligence.</span>
@@ -149,14 +159,65 @@
         <a href="/tracker" data-nav="/tracker" class="hover:text-white transition-colors">Track Shipment</a>
         <a href="/workbench" data-nav="/workbench" class="hover:text-white transition-colors">Document Audit</a>
         <a href="/ports" data-nav="/ports" class="hover:text-white transition-colors">Ports &amp; Routes</a>
-        <a href="/savings" data-nav="/savings" class="hover:text-white transition-colors">Cost &amp; Insurance</a>
+        <a href="/savings" data-nav="/savings" class="hover:text-white transition-colors">Cost Savings</a>
+        <a href="/workspace" data-nav="/workspace" class="hover:text-white transition-colors">Workspace</a>
         <a href="/developers" data-nav="/developers" class="text-sky-300 hover:text-white transition-colors">Developers</a>
       </nav>
     </div>
   </footer>
 
-  <!-- Toast Notification Region -->
-  <div id="toast-region" aria-live="polite" aria-atomic="true" class="no-print fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"></div>
+  <!-- Mobile Bottom Navigation Bar (Thumb-Reachable 5-Tab App Bar, Safe-Area Padded) -->
+  <nav id="mobile-bottom-nav" aria-label="Mobile quick navigation" class="no-print lg:hidden mobile-bottom-bar">
+    <a href="/" data-nav="/" class="mobile-tab-btn">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1v-9.5Z" />
+      </svg>
+      <span>Home</span>
+    </a>
+    <a href="/tracker" data-nav="/tracker" class="mobile-tab-btn">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="6" r="2.5" />
+        <path stroke-linecap="round" stroke-linejoin="round" d="M8.5 17.5C12 16 12 8 15.5 6.5" />
+      </svg>
+      <span>Track</span>
+    </a>
+    <a href="/workbench" data-nav="/workbench" class="mobile-tab-btn relative">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M7 3h7l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm6 1v5h5M9 13h6M9 17h4" />
+      </svg>
+      <span>Audit</span>
+      <span id="mobile-audit-badge" class="hidden absolute top-1 right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-mono font-bold flex items-center justify-center bg-red-600 text-white">0</span>
+    </a>
+    <a href="/savings" data-nav="/savings" class="mobile-tab-btn">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v18m4.5-14.25c0-1.52-2.02-2.75-4.5-2.75S7.5 5.23 7.5 6.75 9.52 9.5 12 9.5s4.5 1.23 4.5 2.75-2.02 2.75-4.5 2.75-4.5-1.23-4.5-2.75" />
+      </svg>
+      <span>Savings</span>
+    </a>
+    <button type="button" data-open-copilot class="mobile-tab-btn">
+      <svg class="w-5 h-5 text-brand" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M8 10h8M8 14h5m-9 6 2.5-3H19a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 1 1.73Z" />
+      </svg>
+      <span class="text-brand font-semibold">Ask AI</span>
+    </button>
+  </nav>
+
+  <!-- Desktop Floating AI Trade Copilot Launcher (Mobile uses Bottom Bar "Ask AI" tab) -->
+  <button
+    id="copilot-fab"
+    type="button"
+    data-open-copilot
+    aria-label="Open ClearPort AI Trade Copilot"
+    class="no-print hidden lg:inline-flex btn-tactile fixed bottom-5 right-5 z-40 items-center gap-2.5 min-h-[48px] px-5 rounded-full bg-ocean-navy hover:bg-ocean-slate text-white text-sm font-semibold shadow-lg border border-white/15"
+  >
+    <svg class="w-4 h-4 text-sky-300 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M8 10h8M8 14h5m-9 6 2.5-3H19a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 1 1.73Z" />
+    </svg>
+    <span>Ask ClearPort AI</span>
+  </button>
+
+  <!-- Toast Notification Region (Safe-Area Aware, Clear of Bottom Bar & Desktop AI Launcher) -->
+  <div id="toast-region" aria-live="polite" aria-atomic="true" class="no-print toast-region-safe fixed right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"></div>
 
   <!-- Mobile Navigation Drawer (Native <dialog>) -->
   <dialog id="mobile-nav-dialog" class="mobile-nav-dialog" closedby="any" aria-labelledby="mobile-nav-title">
@@ -183,19 +244,218 @@
         <button type="button" data-set-role="buyer" class="role-pill btn-tactile min-h-[44px] rounded-md text-xs font-semibold">Importer (Buyer)</button>
       </div>
     </div>
+    <div id="mobile-auth-slot" class="p-4 border-b border-hairline bg-mist/60"></div>
     <nav aria-label="Mobile navigation" class="p-3 space-y-1 flex-1 overflow-y-auto">
       <a href="/" data-nav="/" class="mobile-nav-link">Overview</a>
       <a href="/tracker" data-nav="/tracker" class="mobile-nav-link">Track Shipment</a>
       <a href="/workbench" data-nav="/workbench" class="mobile-nav-link">Document Audit</a>
       <a href="/ports" data-nav="/ports" class="mobile-nav-link">Ports &amp; Routes</a>
-      <a href="/savings" data-nav="/savings" class="mobile-nav-link">Cost &amp; Insurance</a>
-      <div class="pt-3 mt-3 border-t border-hairline space-y-1">
-        <a href="/developers" data-nav="/developers" class="mobile-nav-link text-slate-600">Developers &amp; API</a>
-        <button type="button" data-download-pdf class="btn-tactile w-full min-h-[44px] mt-2 rounded-lg bg-ocean-navy text-white text-xs font-semibold">
+      <a href="/savings" data-nav="/savings" class="mobile-nav-link">Cost Savings &amp; Insurance</a>
+      <a href="/workspace" data-nav="/workspace" class="mobile-nav-link">My Workspace</a>
+      <div class="pt-3 mt-3 border-t border-hairline space-y-2">
+        <button type="button" data-open-copilot class="btn-tactile w-full min-h-[44px] rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+          Talk to ClearPort AI
+        </button>
+        <button type="button" data-download-pdf class="btn-tactile w-full min-h-[44px] rounded-lg bg-ocean-navy text-white text-xs font-semibold">
           Download PDF Report
         </button>
+        <a href="/developers" data-nav="/developers" class="mobile-nav-link text-slate-600">Developers &amp; API</a>
       </div>
     </nav>
+  </dialog>
+
+  <!-- Native Sign In / Create Free Account Dialog (Modern Web Guidance Autofill Compliant) -->
+  <dialog id="auth-dialog" class="auth-dialog" closedby="any" aria-labelledby="auth-dialog-title">
+    <div class="p-5 border-b border-hairline flex items-start justify-between gap-3">
+      <div>
+        <h2 id="auth-dialog-title" class="font-display font-bold text-lg text-ocean-navy">Your ClearPort Trade Workspace</h2>
+        <p id="auth-dialog-subtitle" class="text-xs text-slate-600 mt-0.5">Free workspace tailored to your role — upload your own PDFs and save shipments.</p>
+      </div>
+      <form method="dialog">
+        <button type="submit" aria-label="Close account modal" class="min-w-[44px] min-h-[44px] -mr-1 -mt-1 inline-flex items-center justify-center rounded-lg border border-hairline text-ocean-navy text-lg hover:bg-mist">
+          &times;
+        </button>
+      </form>
+    </div>
+
+    <div class="p-5 space-y-4 overflow-y-auto flex-1">
+      <!-- Mode Tabs -->
+      <div role="tablist" aria-label="Account sign in or create account" class="grid grid-cols-2 bg-mist p-1 rounded-lg border border-hairline">
+        <button type="button" role="tab" id="auth-tab-login" data-auth-mode="login" aria-selected="true" class="auth-mode-tab btn-tactile min-h-[44px] rounded-md text-xs sm:text-sm font-semibold">
+          Sign In
+        </button>
+        <button type="button" role="tab" id="auth-tab-register" data-auth-mode="register" aria-selected="false" class="auth-mode-tab btn-tactile min-h-[44px] rounded-md text-xs sm:text-sm font-semibold">
+          Create Free Account
+        </button>
+      </div>
+
+      <!-- Inline Error Box -->
+      <div id="auth-error-box" role="alert" class="hidden p-3 rounded-lg border border-red-200 bg-red-50 text-red-900 text-xs"></div>
+
+      <!-- 1-Click Instant Demo Workspace Option -->
+      <div class="p-3.5 rounded-lg bg-brand-soft border border-brand-border flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+          <p class="text-xs font-semibold text-ocean-navy">Want to test right away?</p>
+          <p class="text-[11px] text-slate-600">Sign in to the pre-configured Sahyadri Exports demo workspace in one tap.</p>
+        </div>
+        <button type="button" id="auth-demo-btn" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold shrink-0">
+          Instant Demo Sign In
+        </button>
+      </div>
+
+      <!-- Sign In Form -->
+      <form id="auth-login-form" class="space-y-3.5" novalidate>
+        <div class="space-y-1">
+          <label for="login-email" class="text-xs font-medium text-slate-700 block">Work Email</label>
+          <input id="login-email" name="email" type="email" autocomplete="username" spellcheck="false" enterkeyhint="next" required placeholder="you@company.com" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm" />
+        </div>
+        <div class="space-y-1">
+          <label for="login-password" class="text-xs font-medium text-slate-700 block">Password</label>
+          <div class="relative flex items-center">
+            <input id="login-password" name="password" type="password" autocomplete="current-password" enterkeyhint="done" required placeholder="Enter your password" class="w-full min-h-[44px] pl-3 pr-16 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm" />
+            <button type="button" data-toggle-pw="login-password" aria-label="Show password" class="absolute right-0.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-md text-xs font-medium text-slate-600 hover:text-ocean-navy hover:bg-white">Show</button>
+          </div>
+        </div>
+        <button type="submit" id="auth-login-submit" class="btn-tactile w-full min-h-[46px] rounded-lg bg-brand hover:bg-brand-hover text-white text-sm font-semibold">
+          Sign In
+        </button>
+      </form>
+
+      <!-- Create Free Account Form -->
+      <form id="auth-register-form" class="hidden space-y-3.5" novalidate>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="space-y-1">
+            <label for="reg-name" class="text-xs font-medium text-slate-700 block">Full Name</label>
+            <input id="reg-name" name="full-name" type="text" autocomplete="name" enterkeyhint="next" required placeholder="Priya Deshmukh" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm" />
+          </div>
+          <div class="space-y-1">
+            <label for="reg-company" class="text-xs font-medium text-slate-700 block">Company Name</label>
+            <input id="reg-company" name="organization" type="text" autocomplete="organization" enterkeyhint="next" required placeholder="Apex Auto Exports Ltd." class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="space-y-1">
+            <label for="reg-email" class="text-xs font-medium text-slate-700 block">Work Email</label>
+            <input id="reg-email" name="email" type="email" autocomplete="username" spellcheck="false" enterkeyhint="next" required placeholder="priya@apexexports.in" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm" />
+          </div>
+          <div class="space-y-1">
+            <label for="reg-password" class="text-xs font-medium text-slate-700 block">Create Password (8+ chars)</label>
+            <div class="relative flex items-center">
+              <input id="reg-password" name="new-password" type="password" autocomplete="new-password" minlength="8" enterkeyhint="next" required placeholder="Min. 8 characters" class="w-full min-h-[44px] pl-3 pr-16 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm" />
+              <button type="button" data-toggle-pw="reg-password" aria-label="Show password" class="absolute right-0.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-md text-xs font-medium text-slate-600 hover:text-ocean-navy hover:bg-white">Show</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="space-y-1">
+            <label for="reg-role" class="text-xs font-medium text-slate-700 block">Who are you?</label>
+            <select id="reg-role" name="trade-role" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm">
+              <option value="seller">Exporter (Seller)</option>
+              <option value="buyer">Importer (Buyer)</option>
+              <option value="cha">Customs Broker (CHA)</option>
+              <option value="forwarder">Freight Forwarder</option>
+            </select>
+          </div>
+          <div class="space-y-1">
+            <label for="reg-corridor" class="text-xs font-medium text-slate-700 block">Primary Trade Corridor</label>
+            <select id="reg-corridor" name="corridor" class="w-full min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm">
+              <option value="Nhava Sheva (INNSA) to Rotterdam (NLRTM)">Nhava Sheva (INNSA) to Rotterdam (NLRTM)</option>
+              <option value="Mundra (INMUN) to New York (USNYC)">Mundra (INMUN) to New York (USNYC)</option>
+              <option value="Chennai (INMAA) to Hamburg (DEHAM)">Chennai (INMAA) to Hamburg (DEHAM)</option>
+              <option value="Nhava Sheva (INNSA) to Jebel Ali (AEDXB)">Nhava Sheva (INNSA) to Jebel Ali (AEDXB)</option>
+              <option value="Nhava Sheva (INNSA) to Singapore (SGSIN)">Nhava Sheva (INNSA) to Singapore (SGSIN)</option>
+            </select>
+          </div>
+        </div>
+
+        <fieldset class="space-y-2">
+          <legend class="text-xs font-medium text-slate-700">What do you want ClearPort to help you with?</legend>
+          <div class="flex flex-wrap gap-2">
+            <label class="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-mist text-xs text-ocean-navy cursor-pointer">
+              <input type="checkbox" name="reg-focus" value="Prevent LC Bank Rejections" checked class="w-4 h-4 accent-blue-600" />
+              <span>LC Compliance</span>
+            </label>
+            <label class="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-mist text-xs text-ocean-navy cursor-pointer">
+              <input type="checkbox" name="reg-focus" value="Recover RoDTEP & Duty Savings" checked class="w-4 h-4 accent-blue-600" />
+              <span>RoDTEP &amp; Cost Savings</span>
+            </label>
+            <label class="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-mist text-xs text-ocean-navy cursor-pointer">
+              <input type="checkbox" name="reg-focus" value="Track Shipments End-to-End" class="w-4 h-4 accent-blue-600" />
+              <span>Shipment Tracking</span>
+            </label>
+            <label class="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-mist text-xs text-ocean-navy cursor-pointer">
+              <input type="checkbox" name="reg-focus" value="Monitor Port & Route Delays" class="w-4 h-4 accent-blue-600" />
+              <span>Port Delays</span>
+            </label>
+            <label class="inline-flex items-center gap-2 min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-mist text-xs text-ocean-navy cursor-pointer">
+              <input type="checkbox" name="reg-focus" value="Optimize Incoterms & Insurance" class="w-4 h-4 accent-blue-600" />
+              <span>Incoterms &amp; Insurance</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <button type="submit" id="auth-register-submit" class="btn-tactile w-full min-h-[46px] rounded-lg bg-brand hover:bg-brand-hover text-white text-sm font-semibold">
+          Create Free Account
+        </button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Native Slide-Over ClearPort AI Trade Copilot Dialog (Text + Browser Voice Input/Output) -->
+  <dialog id="copilot-dialog" class="copilot-dialog" closedby="any" aria-labelledby="copilot-title">
+    <div class="p-4 border-b border-hairline bg-ocean-navy text-white flex items-center justify-between gap-2 shrink-0">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true"></span>
+          <h2 id="copilot-title" class="font-display font-bold text-base truncate">ClearPort AI Copilot</h2>
+        </div>
+        <p id="copilot-context-line" class="text-[11px] text-slate-300 truncate mt-0.5">Aware of your active shipment, role &amp; cost-saving levers</p>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" id="copilot-tts-toggle" aria-pressed="false" title="Read AI replies aloud" aria-label="Toggle read replies aloud" class="btn-tactile min-w-[44px] min-h-[44px] px-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center justify-center gap-1">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5 6 9H3v6h3l5 4V5Zm4.5 3.5a5 5 0 0 1 0 7m2.8-9.8a9 9 0 0 1 0 12.6" />
+          </svg>
+        </button>
+        <button type="button" id="copilot-clear-btn" aria-label="Reset chat" title="Reset chat" class="btn-tactile min-h-[44px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium">
+          Clear
+        </button>
+        <form method="dialog">
+          <button type="submit" aria-label="Close ClearPort AI Copilot" class="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white text-lg">
+            &times;
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Scrollable Chat Messages -->
+    <div id="copilot-messages" class="flex-1 overflow-y-auto p-4 space-y-3 bg-mist"></div>
+
+    <!-- Bottom Composer with Voice Talk + Live Web Search -->
+    <form id="copilot-form" class="p-3.5 border-t border-hairline bg-white space-y-2.5 shrink-0">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <label class="inline-flex items-center gap-2 text-slate-600 cursor-pointer min-h-[44px] sm:min-h-[34px]">
+          <input id="copilot-live-search" type="checkbox" class="w-4 h-4 accent-blue-600" />
+          <span>Search live web (ports, tariffs, circulars)</span>
+        </label>
+        <span id="copilot-voice-status" class="text-[11px] font-medium text-brand hidden">Listening…</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <button type="button" id="copilot-mic-btn" aria-label="Speak your question with microphone" title="Talk to ClearPort AI" class="btn-tactile min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-hairline bg-mist hover:border-brand text-ocean-navy shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5 11a7 7 0 0 0 14 0M12 18v3m-3 0h6" />
+          </svg>
+        </button>
+        <label for="copilot-input" class="sr-only">Ask ClearPort AI</label>
+        <input id="copilot-input" type="text" autocomplete="off" enterkeyhint="send" placeholder="Ask how to fix LC issues, save costs, or pick FOB vs CIF…" class="flex-1 min-w-0 min-h-[44px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-sm" />
+        <button type="submit" id="copilot-send-btn" class="btn-tactile min-h-[44px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs sm:text-sm font-semibold shrink-0">
+          Send
+        </button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Native Command Palette Dialog (Ctrl+K / Cmd+K) -->

@@ -26,8 +26,9 @@ Pure LLM wrappers hallucinate banking arithmetic, tolerance bounds, and calendar
    - Open **`Fix & Re-Verify`** → click **`Auto-Fill Compliant Values`** → **`Re-Verify Shipment`** (`POST /api/reaudit`) to watch status flip live from **`Bank Rejection Risk`** to **`Bank-Ready`** (`0` issues, `$0.00` exposure).
    - Click **`Download PDF Report`** (`POST /api/audit/report-pdf`) to download a formatted multi-page ReportLab A4 executive compliance report.
 4. **Live Ports, Routes & Demurrage (`/ports` — 0:38–0:48):** Slide **Delay Days** to calculate exact INR/USD port demurrage, container detention, and LC delay penalty live, then click **`Check Live Route Conditions`** (`POST /api/trade-intel/route`) for real Google Search Red Sea/Suez/port congestion alerts, backup routing, Delay Notice Email, and clickable citations.
-5. **Cost Savings, Marine Insurance & Incoterms (`/savings` — 0:48–0:55):** Click any **Incoterms 2020** term (`EXW`–`DDP`) or change shipment value to see Seller vs. Buyer stage coverage (out of 7 ICC delivery stages) and exact 110% UCP 600 Art. 28 marine cargo insurance cover update live, then run **`Run Insurance & HS Check`** (`POST /api/trade-intel/advisory`) for live importing markets, certificates, and Indian RoDTEP incentives.
-6. **Developers & Architecture (`/developers`, `/rules`, `/documents`, `/api-console` — 0:55–1:00):** Discreet footer link for engineers & judges: click **`Try $149,625.01 (+0.01)`** in the 20-Rule Boundary Sandbox (`POST /api/verify-bundle`) to prove exact cent-level Python `Decimal` math (`UCP-004B` flips to `FAIL` at +$0.01), verify SHA-256 PDF digests, or invoke every REST endpoint live.
+5. **Cost Savings Explorer, Marine Insurance & Incoterms (`/savings` — 0:42–0:50):** Filter **Browse Ways to Save Money on Every Shipment** playbooks (Bank & LC, Customs & RoDTEP, Ports & Freight, Insurance & Terms), click **`Ask AI to solve this`** to talk or chat with **ClearPort AI Trade Copilot** (`POST /api/copilot/chat` with voice input/readout + clickable in-app actions), adjust the **Incoterms 2020** 7-stage visual bar (`EXW`–`DDP`) and 110% marine cover live, and run **`Run Insurance & HS Check`** (`POST /api/trade-intel/advisory`).
+6. **Personal Workspace & Role Tailoring (`/workspace` + Sign In / Create Account — 0:50–0:56):** Guests explore the full demo freely, then sign in (or click **`Instant Demo Sign In`**) to unlock personal PDF uploads, persistent SQLite saved audits (`/api/workspace/audits`), and custom role/corridor/priority settings (`Exporter`, `Importer`, `CHA`, `Freight Forwarder`) at `$0` cost.
+7. **Developers & Architecture (`/developers`, `/rules`, `/documents`, `/api-console` — 0:56–1:00):** Discreet footer link for engineers & judges: click **`Try $149,625.01 (+0.01)`** in the 20-Rule Boundary Sandbox (`POST /api/verify-bundle`) to prove exact cent-level Python `Decimal` math (`UCP-004B` flips to `FAIL` at +$0.01), verify SHA-256 PDF digests, or invoke every REST endpoint live.
 
 ---
 
@@ -36,6 +37,8 @@ Pure LLM wrappers hallucinate banking arithmetic, tolerance bounds, and calendar
 ```text
 clearport-ai/
 ├── backend/
+│   ├── auth.py          # $0 SQLite auth (scrypt + SHA-256 sessions), profiles & saved workspace audits
+│   ├── copilot.py       # Live Gemini 4 AI Trade Copilot + optional Google Search & action allowlist
 │   ├── config.py        # Centralized .env config, fallback chain, secret-safe INFO logging, 429/503 retry
 │   ├── schemas.py       # Strict Pydantic v2 DTOs & HTTP(S) citation validators
 │   ├── extractor.py     # Layer 1 Gemini 4 multimodal extraction + HTTP 422 Non-Trade PDF Guard
@@ -51,7 +54,7 @@ clearport-ai/
 ├── sample_data/
 │   └── generate_samples.py  # Generates 4 realistic Pune -> Rotterdam export PDFs with 4 planted traps
 ├── tests/
-│   └── test_verifier.py # 20 deterministic, security, pagination, fallback, and FastAPI integration tests
+│   └── test_verifier.py # 23 deterministic, auth/IDOR, copilot, security, PDF, fallback & API integration tests
 ├── DESIGN.md
 ├── SPEC.md
 ├── Dockerfile

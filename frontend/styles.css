@@ -262,6 +262,107 @@ dialog.mobile-nav-dialog[open] {
   flex-direction: column;
 }
 
+/* Native Auth Modal Dialog */
+dialog.auth-dialog {
+  width: min(560px, calc(100vw - 1.5rem));
+  max-height: min(740px, calc(100dvh - 2rem));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  background: #FFFFFF;
+  color: var(--ink);
+  box-shadow: 0 24px 60px rgba(6, 21, 41, 0.32), 0 4px 14px rgba(6, 21, 41, 0.14);
+}
+dialog.auth-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.auth-mode-tab {
+  color: #475569;
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
+}
+.auth-mode-tab[aria-selected="true"] {
+  background-color: #FFFFFF;
+  color: var(--ocean-navy);
+  box-shadow: 0 1px 3px rgba(10, 37, 64, 0.12);
+}
+
+/* Slide-Over AI Trade Copilot Dialog */
+dialog.copilot-dialog {
+  margin: 0 0 0 auto;
+  height: 100dvh;
+  max-height: 100dvh;
+  width: min(460px, 100%);
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: #FFFFFF;
+  color: var(--ink);
+  box-shadow: -16px 0 48px rgba(6, 21, 41, 0.24);
+}
+dialog.copilot-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Mobile Bottom Tab Bar (Safe-Area Aware, WCAG 2.4.11 Clear) */
+.mobile-bottom-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(8px);
+  border-top: 1px solid var(--border);
+  padding-top: 0.25rem;
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom, 0px));
+  padding-left: max(0.25rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.25rem, env(safe-area-inset-right, 0px));
+  box-shadow: 0 -4px 18px rgba(10, 37, 64, 0.06);
+}
+.mobile-tab-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.125rem;
+  min-height: 48px;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: #475569;
+  border-radius: 0.5rem;
+  transition: color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+.mobile-tab-btn[aria-current="page"] {
+  color: var(--brand-blue);
+  font-weight: 600;
+}
+@media (hover: hover) {
+  .mobile-tab-btn:hover {
+    background-color: var(--canvas);
+  }
+}
+
+.toast-region-safe {
+  bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-width: 1023px) {
+  html {
+    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+.copilot-mic-active {
+  background-color: #FEF2F2 !important;
+  border-color: #DC2626 !important;
+  color: #B91C1C !important;
+}
+
 .dark-inputs {
   color-scheme: dark;
 }
@@ -377,7 +478,8 @@ progress.pipeline-progress:indeterminate {
   .top-chrome,
   .no-print,
   footer,
-  dialog {
+  dialog,
+  .mobile-bottom-bar {
     display: none !important;
   }
   body {

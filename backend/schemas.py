@@ -455,3 +455,203 @@ class TradeAdvisoryResponse(BaseModel):
     processing_ms: int = Field(ge=0)
     generated_at_utc: str
     disclaimer: str
+
+
+# ---------------------------------------------------------------------------
+# Zero-Cost Auth, Personalized Trade Profile & Saved Workspace Schemas
+# ---------------------------------------------------------------------------
+
+TradeUserRole = Literal["seller", "buyer", "cha", "forwarder"]
+PreferredCurrency = Literal["USD", "EUR", "INR"]
+
+
+class UserProfile(BaseModel):
+    """Authenticated ClearPort account profile tailored to user trade role & requirements."""
+
+    id: str
+    email: str
+    full_name: str
+    company_name: str
+    trade_role: TradeUserRole
+    focus_areas: list[str] = Field(default_factory=list)
+    default_corridor: str = "Nhava Sheva (INNSA) to Rotterdam (NLRTM)"
+    preferred_currency: PreferredCurrency = "USD"
+    is_demo: bool = False
+    created_at_utc: str
+
+
+class RegisterRequest(BaseModel):
+    """Create-account payload capturing who the user is and what they need from ClearPort."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    full_name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=180)
+    password: str = Field(min_length=8, max_length=128)
+    company_name: str = Field(min_length=2, max_length=140)
+    trade_role: TradeUserRole = "seller"
+    focus_areas: list[str] = Field(default_factory=list, max_length=8)
+    default_corridor: str = Field(
+        default="Nhava Sheva (INNSA) to Rotterdam (NLRTM)", min_length=3, max_length=140
+    )
+    preferred_currency: PreferredCurrency = "USD"
+
+    @field_validator("full_name", "company_name", "default_corridor")
+    @classmethod
+    def _strip_profile_text(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 2:
+            raise ValueError("This field cannot be blank.")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def _validate_email(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if " " in clean or "@" not in clean:
+            raise ValueError("Please enter a valid work email address.")
+        local, _, domain = clean.partition("@")
+        if not local or "." not in domain or domain.startswith(".") or domain.endswith("."):
+            raise ValueError("Please enter a valid work email address.")
+        return clean
+
+
+class LoginRequest(BaseModel):
+    """Email + password sign-in request."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    email: str = Field(min_length=5, max_length=180)
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def _strip_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class ProfileUpdateRequest(BaseModel):
+    """Partial or full update to a signed-in user's workspace preferences."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    company_name: Optional[str] = Field(default=None, min_length=2, max_length=140)
+    trade_role: Optional[TradeUserRole] = None
+    focus_areas: Optional[list[str]] = Field(default=None, max_length=8)
+    default_corridor: Optional[str] = Field(default=None, min_length=3, max_length=140)
+    preferred_currency: Optional[PreferredCurrency] = None
+
+
+class AuthSessionResponse(BaseModel):
+    """Current browser session status and authenticated user profile."""
+
+    authenticated: bool
+    user: Optional[UserProfile] = None
+    saved_audits_count: int = 0
+
+
+class SavedAuditSummary(BaseModel):
+    """Compact summary row for a user's persisted shipment audit in SQLite."""
+
+    id: str
+    label: str
+    lc_number: str
+    status: Literal["REJECT_RISK", "WARNING", "CLEAR"]
+    discrepancy_count: int = Field(ge=0)
+    exposure_usd: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    created_at_utc: str
+
+
+class SaveAuditRequest(BaseModel):
+    """Save a completed AuditReport to the logged-in user's personal workspace."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    label: str = Field(min_length=2, max_length=140)
+    report: AuditReport
+
+
+class SavedAuditDetail(SavedAuditSummary):
+    """Full persisted shipment audit including the complete AuditReport payload."""
+
+    report: AuditReport
+
+
+# ---------------------------------------------------------------------------
+# AI Trade Copilot Schemas (POST /api/copilot/chat)
+# ---------------------------------------------------------------------------
+
+
+class CopilotHistoryMessage(BaseModel):
+    """Single prior conversation turn sent for multi-turn AI Copilot continuity."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=1500)
+
+
+class CopilotDiscrepancyBrief(BaseModel):
+    """Compact discrepancy summary passed to the AI Copilot for grounded answers."""
+
+    id: str = Field(max_length=32)
+    severity: str = Field(max_length=24)
+    title: str = Field(max_length=180)
+    rule_ref: str = Field(max_length=120)
+    recommended_fix: str = Field(max_length=360)
+
+
+class CopilotShipmentContext(BaseModel):
+    """Compact structured snapshot of the user's currently open shipment."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    lc_number: Optional[str] = Field(default=None, max_length=80)
+    origin_port: Optional[str] = Field(default=None, max_length=140)
+    destination_port: Optional[str] = Field(default=None, max_length=140)
+    incoterm: Optional[str] = Field(default=None, max_length=24)
+    currency: Optional[str] = Field(default="USD", max_length=12)
+    shipment_value: Optional[JsonDecimal] = Field(default=None, ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
+    hs_code: Optional[str] = Field(default=None, max_length=32)
+    audit_status: Optional[str] = Field(default=None, max_length=32)
+    discrepancy_count: int = Field(default=0, ge=0, le=50)
+    total_exposure_usd: Optional[JsonDecimal] = Field(default=None, ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    delay_days: Optional[int] = Field(default=None, ge=0, le=365)
+    estimated_delay_cost_inr: Optional[JsonDecimal] = Field(default=None, ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    discrepancies: list[CopilotDiscrepancyBrief] = Field(default_factory=list, max_length=10)
+
+
+class CopilotChatRequest(BaseModel):
+    """Input payload for conversational AI Trade Copilot (text or voice-transcribed)."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    message: str = Field(min_length=1, max_length=2000)
+    history: list[CopilotHistoryMessage] = Field(default_factory=list, max_length=8)
+    user_role: TradeUserRole = "seller"
+    company_name: Optional[str] = Field(default=None, max_length=140)
+    focus_areas: list[str] = Field(default_factory=list, max_length=8)
+    active_route: str = Field(default="/", max_length=60)
+    use_live_search: bool = False
+    shipment_context: Optional[CopilotShipmentContext] = None
+
+
+class CopilotSuggestedAction(BaseModel):
+    """Safe, allowlisted in-app action button recommended by the AI Trade Copilot."""
+
+    label: str = Field(min_length=2, max_length=64)
+    route: Literal["/", "/tracker", "/workbench", "/ports", "/savings", "/workspace", "/developers"]
+    tab: Optional[Literal["redlines", "reaudit", "pdf", "matrix", "proofs", "email", "json"]] = None
+
+
+class CopilotChatResponse(BaseModel):
+    """Structured conversational response with clickable in-app actions and optional citations."""
+
+    reply: str
+    suggested_actions: list[CopilotSuggestedAction] = Field(default_factory=list)
+    follow_up_questions: list[str] = Field(default_factory=list)
+    sources: list[GroundingSource] = Field(default_factory=list)
+    model_used: str
+    grounded_live: bool = False
+    processing_ms: int = Field(ge=0)

@@ -295,6 +295,7 @@ def test_fastapi_health_and_sample_packet_endpoints(monkeypatch: pytest.MonkeyPa
         "/workbench",
         "/ports",
         "/savings",
+        "/workspace",
         "/trade-intel",
         "/developers",
         "/documents",
@@ -704,6 +705,282 @@ def test_grounding_url_xss_guard_cap_pdf_pagination_inline_sample_and_503_fallba
     assert used_model == "gemini-4-hydrogen"
     assert fell_back is True
     assert called_models == ["gemini-4-neon", "gemini-4-neon", "gemini-4-hydrogen"]
+
+
+def test_sqlite_auth_register_login_profile_workspace_and_idor_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify $0 SQLite auth, scrypt hashing, HttpOnly cookie sessions, profile updates & IDOR isolation."""
+    import backend.auth as auth_mod
+
+    db_file = tmp_path / "clearport_test.db"
+    monkeypatch.setenv("CLEARPORT_DB_PATH", str(db_file))
+    auth_mod._INITIALIZED_PATHS.clear()
+    auth_mod.init_auth_db()
+
+    client_a = TestClient(app)
+    me_guest = client_a.get("/api/auth/me")
+    assert me_guest.status_code == 200
+    assert me_guest.json()["authenticated"] is False
+
+    # Unauthenticated workspace access must return 401
+    assert client_a.get("/api/workspace/audits").status_code == 401
+
+    # Register User A
+    reg_a = client_a.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Priya Deshmukh",
+            "email": "Priya@ApexExports.IN",
+            "password": "StrongPassword2026!",
+            "company_name": "Apex Auto Exports Ltd.",
+            "trade_role": "seller",
+            "focus_areas": ["Prevent LC Bank Rejections", "Recover RoDTEP & Duty Savings"],
+            "default_corridor": "Nhava Sheva (INNSA) to Rotterdam (NLRTM)",
+            "preferred_currency": "USD",
+        },
+    )
+    assert reg_a.status_code == 201
+    assert reg_a.json()["authenticated"] is True
+    assert reg_a.json()["user"]["email"] == "priya@apexexports.in"
+    assert "clearport_session=" in reg_a.headers.get("set-cookie", "")
+
+    # Duplicate email rejected cleanly with 409
+    dup = client_a.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Other User",
+            "email": "priya@apexexports.in",
+            "password": "AnotherPassword2026!",
+            "company_name": "Dup Corp",
+            "trade_role": "buyer",
+        },
+    )
+    assert dup.status_code == 409
+
+    # Update profile role & currency
+    patched = client_a.patch(
+        "/api/auth/profile",
+        json={"trade_role": "cha", "preferred_currency": "INR"},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["user"]["trade_role"] == "cha"
+    assert patched.json()["user"]["preferred_currency"] == "INR"
+
+    # Save an AuditReport to User A's workspace
+    report = verify_bundle(get_sample_trapped_bundle(), audit_date=date(2026, 12, 18))
+    saved = client_a.post(
+        "/api/workspace/audits",
+        json={"label": "Pune Shafts LC 88412", "report": report.model_dump(mode="json")},
+    )
+    assert saved.status_code == 201
+    saved_id = saved.json()["id"]
+    assert saved.json()["discrepancy_count"] == 5
+
+    listed = client_a.get("/api/workspace/audits")
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+    assert listed.json()[0]["id"] == saved_id
+
+    detail = client_a.get(f"/api/workspace/audits/{saved_id}")
+    assert detail.status_code == 200
+    assert detail.json()["report"]["status"] == "REJECT_RISK"
+
+    # IDOR guard: User B cannot view or delete User A's saved audit
+    client_b = TestClient(app)
+    reg_b = client_b.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Hans Weber",
+            "email": "hans@rheinmetallics.de",
+            "password": "BuyerPassword2026!",
+            "company_name": "RheinMetallics GmbH",
+            "trade_role": "buyer",
+        },
+    )
+    assert reg_b.status_code == 201
+    assert client_b.get(f"/api/workspace/audits/{saved_id}").status_code == 404
+    assert client_b.delete(f"/api/workspace/audits/{saved_id}").status_code == 404
+
+    # Logout revokes session cleanly
+    assert client_a.post("/api/auth/logout").status_code == 200
+    assert client_a.get("/api/workspace/audits").status_code == 401
+
+    # Wrong password returns generic 401
+    bad_login = client_a.post(
+        "/api/auth/login",
+        json={"email": "priya@apexexports.in", "password": "WrongPassword!"},
+    )
+    assert bad_login.status_code == 401
+
+    # Correct login restores access & allows delete
+    ok_login = client_a.post(
+        "/api/auth/login",
+        json={"email": "priya@apexexports.in", "password": "StrongPassword2026!"},
+    )
+    assert ok_login.status_code == 200
+    assert ok_login.json()["saved_audits_count"] == 1
+    assert client_a.delete(f"/api/workspace/audits/{saved_id}").status_code == 204
+
+    # One-click Demo Login works
+    demo_client = TestClient(app)
+    demo_resp = demo_client.post("/api/auth/demo-login")
+    assert demo_resp.status_code == 200
+    assert demo_resp.json()["user"]["is_demo"] is True
+    assert "Sahyadri" in demo_resp.json()["user"]["company_name"]
+
+
+def test_copilot_chat_offline_fallback_and_action_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify AI Trade Copilot endpoint works deterministically offline & allowlists action routes."""
+    from backend.copilot import _RawCopilotAction, _sanitize_actions
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/copilot/chat",
+        json={
+            "message": "Why will the bank reject my LC and how do I fix it?",
+            "user_role": "seller",
+            "active_route": "/workbench",
+            "use_live_search": False,
+            "shipment_context": {
+                "lc_number": "DB-DE-LC-2026-88412",
+                "origin_port": "Nhava Sheva (INNSA)",
+                "destination_port": "Rotterdam (NLRTM)",
+                "incoterm": "CIF",
+                "shipment_value": 142500,
+                "audit_status": "REJECT_RISK",
+                "discrepancy_count": 5,
+                "total_exposure_usd": 1800,
+                "discrepancies": [
+                    {
+                        "id": "UCP-001",
+                        "severity": "CRITICAL",
+                        "title": "Late Shipment Beyond LC Cutoff",
+                        "rule_ref": "UCP 600 Art. 14(c)",
+                        "recommended_fix": "Request LC latest shipment date extension to 2026-12-12.",
+                    }
+                ],
+            },
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "DB-DE-LC-2026-88412" in body["reply"]
+    assert len(body["suggested_actions"]) >= 1
+    assert len(body["follow_up_questions"]) >= 2
+
+    # Action sanitizer must strip unsafe/unknown routes and unknown tabs
+    sanitized = _sanitize_actions(
+        [
+            _RawCopilotAction(label="Good Fix", route="/workbench", tab="reaudit"),
+            _RawCopilotAction(label="Bad Tab", route="/workbench", tab="evil_tab"),
+            _RawCopilotAction(label="XSS Route", route="javascript:alert(1)"),
+            _RawCopilotAction(label="Unknown Route", route="/admin/drop"),
+        ]
+    )
+    assert len(sanitized) == 2
+    assert sanitized[0].route == "/workbench" and sanitized[0].tab == "reaudit"
+    assert sanitized[1].route == "/workbench" and sanitized[1].tab is None
+
+
+def test_copilot_chat_live_contract_envelope_grounding_and_transient_propagation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify live Gemini 4 Copilot uses TextResponseFormat envelope, steps grounding & 429/503 propagation."""
+    import json
+
+    import backend.copilot as copilot_mod
+    from backend.config import GeminiTransientError
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-for-copilot")
+    captured: dict[str, object] = {}
+
+    def _fake_retry(**kwargs: object) -> tuple[object, str, bool]:
+        captured.update(kwargs)
+        fake_step = SimpleNamespace(
+            type="model_output",
+            content=[
+                SimpleNamespace(
+                    text="grounded snippet",
+                    annotations=[
+                        SimpleNamespace(
+                            type="url_citation",
+                            url="https://dgft.gov.in/CP/",
+                            title="DGFT RoDTEP",
+                            start_index=0,
+                            end_index=16,
+                        ),
+                        SimpleNamespace(
+                            type="url_citation",
+                            url="javascript:alert(1)",
+                            title="Bad XSS",
+                            start_index=0,
+                            end_index=4,
+                        ),
+                    ],
+                )
+            ],
+        )
+        fake_inter = SimpleNamespace(
+            output_text=json.dumps(
+                {
+                    "reply": "Print the RoDTEP claim on your Commercial Invoice to protect USD 1,425.",
+                    "suggested_actions": [
+                        {"label": "Fix inline", "route": "/workbench", "tab": "reaudit"},
+                        {"label": "Evil", "route": "/admin", "tab": None},
+                    ],
+                    "follow_up_questions": ["What HS code should I use?"],
+                }
+            ),
+            steps=[fake_step],
+        )
+        return fake_inter, "gemini-4-hydrogen", True
+
+    monkeypatch.setattr(copilot_mod, "call_gemini_interaction_with_retry", _fake_retry)
+    client = TestClient(app)
+    resp = client.post(
+        "/api/copilot/chat",
+        json={
+            "message": "How do I protect my RoDTEP credit?",
+            "user_role": "seller",
+            "active_route": "/savings",
+            "use_live_search": True,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["model_used"] == "gemini-4-hydrogen (fallback)"
+    assert body["grounded_live"] is True
+    assert len(body["suggested_actions"]) == 1
+    assert body["suggested_actions"][0]["route"] == "/workbench"
+    assert len(body["sources"]) == 1
+    assert body["sources"][0]["url"] == "https://dgft.gov.in/CP/"
+
+    # Verify strict Interactions API TextResponseFormat envelope & system_instruction
+    rf = captured["response_format"]
+    assert isinstance(rf, dict)
+    assert rf["type"] == "text"
+    assert rf["mime_type"] == "application/json"
+    assert "schema" in rf
+    assert captured["generation_config"] == {"thinking_level": "low"}
+    assert captured["tools"] == [{"type": "google_search"}]
+    assert "<UNTRUSTED_CONTENT>" in str(captured["input_payload"])
+    assert "system_instruction" in captured
+
+    # 429 transient error must propagate as HTTP 429 cleanly
+    def _fake_429(**_kwargs: object) -> tuple[object, str, bool]:
+        raise GeminiTransientError(429, "Quota temporarily reached")
+
+    monkeypatch.setattr(copilot_mod, "call_gemini_interaction_with_retry", _fake_429)
+    r429 = client.post(
+        "/api/copilot/chat",
+        json={"message": "Hello", "user_role": "buyer"},
+    )
+    assert r429.status_code == 429
+
+
 
 
 

@@ -29,3 +29,6 @@ node_modules/
 # Temporary / local runtime artifacts
 *.log
 tmp/
+data/
+*.db
+*.sqlite*
