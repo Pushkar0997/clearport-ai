@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import time
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
@@ -29,8 +30,15 @@ from backend.extractor import (
     is_mock_fallback_enabled,
     sanitize_filename,
 )
-from backend.schemas import AuditReport, SamplePacketMetadata, SamplePacketResponse
-from backend.verifier import verify_bundle
+from backend.schemas import (
+    AuditReport,
+    DocumentBundle,
+    DocumentDigest,
+    RuleDefinition,
+    SamplePacketMetadata,
+    SamplePacketResponse,
+)
+from backend.verifier import RULE_CATALOG, verify_bundle
 
 load_dotenv()
 
@@ -41,13 +49,22 @@ logging.basicConfig(
 logger = logging.getLogger("clearport-ai")
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-FRONTEND_INDEX = BASE_DIR / "frontend" / "index.html"
-FRONTEND_ASSETS_DIR = BASE_DIR / "frontend" / "assets"
+FRONTEND_DIR = BASE_DIR / "frontend"
+FRONTEND_INDEX = FRONTEND_DIR / "index.html"
+FRONTEND_ASSETS_DIR = FRONTEND_DIR / "assets"
 SAMPLE_DATA_DIR = BASE_DIR / "sample_data"
 READ_CHUNK_BYTES = 1024 * 1024  # 1 MB bounded streaming chunk
 SAMPLE_REFERENCE_AUDIT_DATE = date(2026, 12, 18)
 
-ALLOWED_STATIC_ASSETS = {"port-terminal.jpg": "image/jpeg"}
+ALLOWED_STATIC_ASSETS = {
+    "port-terminal.jpg": "image/jpeg",
+    "cargo-vessel.jpg": "image/jpeg",
+    "port-control.jpg": "image/jpeg",
+}
+ALLOWED_ROOT_STATIC = {
+    "styles.css": "text/css; charset=utf-8",
+    "app.js": "application/javascript; charset=utf-8",
+}
 
 SAMPLE_PDF_FILES = [
     "01_Letter_of_Credit.pdf",
@@ -117,12 +134,51 @@ async def _read_bounded_uploads(files: list[UploadFile]) -> list[tuple[str, byte
     return payloads
 
 
+def _compute_sample_digests() -> list[DocumentDigest]:
+    """Compute real SHA-256 checksums and byte sizes from generated sample PDFs on disk."""
+    digests: list[DocumentDigest] = []
+    for name in SAMPLE_PDF_FILES:
+        pdf_path = SAMPLE_DATA_DIR / name
+        if pdf_path.exists():
+            raw = pdf_path.read_bytes()
+            digests.append(
+                DocumentDigest(
+                    filename=name,
+                    size_bytes=len(raw),
+                    sha256=hashlib.sha256(raw).hexdigest(),
+                )
+            )
+    return digests
+
+
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/workbench", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/documents", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/rules", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/api-console", response_class=HTMLResponse, include_in_schema=False)
 async def serve_frontend() -> FileResponse:
-    """Serve the single-file ClearPort AI workbench UI."""
+    """Serve the multi-view ClearPort AI application shell for all client routes."""
     if not FRONTEND_INDEX.exists():
         raise HTTPException(status_code=500, detail="Frontend index.html is missing.")
     return FileResponse(FRONTEND_INDEX, media_type="text/html")
+
+
+@app.get("/styles.css", include_in_schema=False)
+async def serve_styles() -> FileResponse:
+    """Serve modular ClearPort AI CSS design tokens and layout styles."""
+    css_path = FRONTEND_DIR / "styles.css"
+    if not css_path.exists():
+        raise HTTPException(status_code=404, detail="styles.css missing on disk.")
+    return FileResponse(css_path, media_type=ALLOWED_ROOT_STATIC["styles.css"])
+
+
+@app.get("/app.js", include_in_schema=False)
+async def serve_app_js() -> FileResponse:
+    """Serve modular ClearPort AI multi-view ES application script."""
+    js_path = FRONTEND_DIR / "app.js"
+    if not js_path.exists():
+        raise HTTPException(status_code=404, detail="app.js missing on disk.")
+    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["app.js"])
 
 
 @app.get("/assets/{asset_name}", include_in_schema=False)
@@ -200,6 +256,7 @@ async def run_sample_packet(
                 "Compliant reference bundle after fixing all 4 UCP 600 & Indian Customs traps "
                 "(0 discrepancies, ready for clean bank presentation)."
             ),
+            document_digests=[],
         )
         return SamplePacketResponse(packet_metadata=metadata, audit_report=report)
 
@@ -249,8 +306,38 @@ async def run_sample_packet(
             "(+2 days), 140 kg weight mismatch, omitted Grade EN24/Heat Treated specs on Invoice, "
             "and 8-digit ITC-HS mismatch + missing DGFT RoDTEP declaration."
         ),
+        document_digests=_compute_sample_digests(),
     )
     return SamplePacketResponse(packet_metadata=metadata, audit_report=report)
+
+
+@app.get("/api/rules")
+async def list_rules() -> dict[str, object]:
+    """Return the single-source-of-truth catalog of deterministic Layer 2 compliance rules."""
+    rules: list[RuleDefinition] = RULE_CATALOG
+    return {"count": len(rules), "rules": [r.model_dump(mode="json") for r in rules]}
+
+
+@app.post("/api/verify-bundle", response_model=AuditReport)
+async def verify_bundle_endpoint(
+    bundle: DocumentBundle,
+    audit_date: Optional[date] = Query(
+        default=None,
+        description="Optional ISO YYYY-MM-DD audit date for UCP 600 Art. 14(c) deadline checks.",
+    ),
+) -> AuditReport:
+    """Run deterministic Layer 2 verification directly over a structured DocumentBundle JSON (0 LLM calls)."""
+    started = time.perf_counter()
+    effective_date = audit_date or date.today()
+    report = verify_bundle(
+        bundle,
+        extraction_mode="mock_fixture",
+        model_used="deterministic-python-verifier",
+        processing_ms=0,
+        audit_date=effective_date,
+    )
+    elapsed_ms = max(1, int((time.perf_counter() - started) * 1000))
+    return report.model_copy(update={"processing_ms": elapsed_ms})
 
 
 @app.post("/api/audit", response_model=AuditReport)

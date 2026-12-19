@@ -37,6 +37,9 @@ class FieldCitation(BaseModel):
     quote_snippet: str = Field(description="Short verbatim text snippet from the PDF")
 
 
+MAX_TRADE_DECIMAL = Decimal("1000000000000")  # 1 trillion cap prevents Decimal quantize overflow (HTTP 422 instead of 500)
+
+
 class LetterOfCredit(BaseModel):
     """MT700 Irrevocable Documentary Letter of Credit key compliance fields."""
 
@@ -47,7 +50,7 @@ class LetterOfCredit(BaseModel):
     beneficiary: str
     applicant: str
     currency: str = Field(min_length=3, max_length=3, description="ISO 4217 3-letter currency code")
-    max_amount: JsonDecimal = Field(ge=Decimal("0"))
+    max_amount: JsonDecimal = Field(ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
     tolerance_pct: JsonDecimal = Field(default=Decimal("0"), ge=Decimal("0"), le=Decimal("100"))
     incoterm: str
     port_of_loading: str
@@ -70,13 +73,13 @@ class CommercialInvoice(BaseModel):
     invoice_number: str
     invoice_date: date
     currency: str = Field(min_length=3, max_length=3)
-    total_amount: JsonDecimal = Field(ge=Decimal("0"))
+    total_amount: JsonDecimal = Field(ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
     incoterm: str
     goods_description: str
     hs_code: str
     quantity: str
-    gross_weight_kg: JsonDecimal = Field(ge=Decimal("0"))
-    net_weight_kg: JsonDecimal = Field(ge=Decimal("0"))
+    gross_weight_kg: JsonDecimal = Field(ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
+    net_weight_kg: JsonDecimal = Field(ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
     rodtep_declaration_present: bool
     rodtep_declaration_text: Optional[str] = None
     lc_number_ref: Optional[str] = None
@@ -89,8 +92,8 @@ class PackingList(BaseModel):
 
     packing_list_number: str
     total_packages: int = Field(ge=0)
-    gross_weight_kg: JsonDecimal = Field(ge=Decimal("0"))
-    net_weight_kg: JsonDecimal = Field(ge=Decimal("0"))
+    gross_weight_kg: JsonDecimal = Field(ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
+    net_weight_kg: JsonDecimal = Field(ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
     goods_description: str
     hs_code: str
     package_type: Optional[str] = None
@@ -106,7 +109,7 @@ class BillOfLading(BaseModel):
     port_of_loading: str
     port_of_discharge: str
     total_packages: int = Field(ge=0)
-    gross_weight_kg: JsonDecimal = Field(ge=Decimal("0"))
+    gross_weight_kg: JsonDecimal = Field(ge=Decimal("0"), le=MAX_TRADE_DECIMAL)
     goods_description: str
     freight_terms: str
     vessel_voyage: Optional[str] = None
@@ -169,6 +172,43 @@ class AuditReport(BaseModel):
     discrepancies: list[Discrepancy]
     amendment_email_draft: str
     processing_ms: int = Field(ge=0)
+    rules_checked: int = Field(default=0, ge=0)
+    rules_passed: int = Field(default=0, ge=0)
+    rule_evaluations: list[RuleEvaluation] = Field(default_factory=list)
+
+
+class RuleDefinition(BaseModel):
+    """Declarative metadata for a single deterministic compliance rule in Layer 2."""
+
+    id: str
+    category: Literal["Completeness", "UCP 600", "ISBP 821", "Incoterms 2020", "ICEGATE / DGFT"]
+    standard_ref: str
+    title: str
+    severity: SeverityLevel
+    formula: str
+    description: str
+    action_owner: ActionOwner
+
+
+class RuleEvaluation(BaseModel):
+    """Execution proof record showing whether a rule PASSED, FAILED, or was SKIPPED."""
+
+    id: str
+    category: Literal["Completeness", "UCP 600", "ISBP 821", "Incoterms 2020", "ICEGATE / DGFT"]
+    standard_ref: str
+    title: str
+    severity: SeverityLevel
+    formula: str
+    status: Literal["PASS", "FAIL", "SKIPPED"]
+    detail: str
+
+
+class DocumentDigest(BaseModel):
+    """File-integrity metadata computed from actual PDF bytes on disk."""
+
+    filename: str
+    size_bytes: int = Field(ge=0)
+    sha256: str
 
 
 class SamplePacketMetadata(BaseModel):
@@ -182,6 +222,7 @@ class SamplePacketMetadata(BaseModel):
     files: list[str]
     download_urls: dict[str, str]
     description: str
+    document_digests: list[DocumentDigest] = Field(default_factory=list)
 
 
 class SamplePacketResponse(BaseModel):

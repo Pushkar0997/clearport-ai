@@ -20,7 +20,331 @@ from backend.schemas import (
     DocumentBundle,
     ExtractionMode,
     FinancialExposure,
+    RuleDefinition,
+    RuleEvaluation,
 )
+
+# Declarative single-source-of-truth catalog for all 20 atomic deterministic checks.
+RULE_CATALOG: list[RuleDefinition] = [
+    RuleDefinition(
+        id="DOC-001",
+        category="Completeness",
+        standard_ref="UCP 600 Art. 14(a)",
+        title="Mandatory 4-Document Set Completeness",
+        severity="HIGH",
+        formula="all(doc is not None for doc in [lc, invoice, packing_list, bill_of_lading])",
+        description="Ensures LC, Commercial Invoice, Packing List, and Ocean B/L are all present before issuing CLEAR.",
+        action_owner="Exporter Documentation Team",
+    ),
+    RuleDefinition(
+        id="UCP-001",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 14(c) & Art. 6(d)",
+        title="Late Shipment Guard",
+        severity="CRITICAL",
+        formula="bl.shipped_on_board_date <= lc.latest_shipment_date",
+        description="Detects Bill of Lading on-board dates later than LC Field 44C Latest Date of Shipment.",
+        action_owner="Applicant / Issuing Bank",
+    ),
+    RuleDefinition(
+        id="UCP-002",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 6(d)",
+        title="LC Expiry Cutoff",
+        severity="CRITICAL",
+        formula="invoice.invoice_date <= lc.expiry_date and bl.shipped_on_board_date <= lc.expiry_date",
+        description="Flags any core document dated past LC Field 31D expiry date.",
+        action_owner="Applicant / Issuing Bank",
+    ),
+    RuleDefinition(
+        id="UCP-003",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 14(c)",
+        title="Stale Presentation Window",
+        severity="CRITICAL",
+        formula="audit_date <= min(bl.shipped_on_board_date + lc.presentation_days, lc.expiry_date)",
+        description="Computes exact banking presentation cutoff (default 21 calendar days post-shipment capped by expiry).",
+        action_owner="Applicant / Issuing Bank",
+    ),
+    RuleDefinition(
+        id="UCP-003W",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 14(c)",
+        title="Urgent Presentation Warning (<= 3 Days)",
+        severity="MEDIUM",
+        formula="(presentation_deadline - audit_date).days > 3",
+        description="Warns export desks when fewer than 4 calendar days remain before the credit turns stale.",
+        action_owner="Exporter Documentation Team",
+    ),
+    RuleDefinition(
+        id="UCP-004A",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 18(a)(iii)",
+        title="Invoice Currency Matches LC Currency",
+        severity="CRITICAL",
+        formula="invoice.currency.upper() == lc.currency.upper()",
+        description="Requires exact ISO 4217 currency parity between Commercial Invoice and Letter of Credit.",
+        action_owner="Exporter Documentation Team",
+    ),
+    RuleDefinition(
+        id="UCP-004B",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 18(b) & Art. 30",
+        title="Credit Overdrawing & Tolerance Limit",
+        severity="CRITICAL",
+        formula="Decimal(invoice.total_amount) <= quantize(Decimal(lc.max_amount) * (1 + lc.tolerance_pct / 100), 0.01)",
+        description="Prevents overdrawing beyond Field 32B amount plus Field 39A tolerance using exact Decimal math.",
+        action_owner="Exporter Documentation Team",
+    ),
+    RuleDefinition(
+        id="UCP-005",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 18(c)",
+        title="Field 45A Goods Description Correspondence",
+        severity="CRITICAL",
+        formula="missing_spec_clauses(lc.goods_description, invoice.goods_description) == []",
+        description="Verifies all grades, standards, and process tokens (e.g. EN24, Heat Treated) appear on the Invoice.",
+        action_owner="Exporter Documentation Team",
+    ),
+    RuleDefinition(
+        id="UCP-006A",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 14(d)",
+        title="Gross Weight Parity (Packing List vs. B/L)",
+        severity="HIGH",
+        formula="Decimal(packing_list.gross_weight_kg) == Decimal(bl.gross_weight_kg)",
+        description="Catches VGM / weighbridge gross weight mismatches between Packing List and Ocean Bill of Lading.",
+        action_owner="Freight Forwarder / Shipping Line",
+    ),
+    RuleDefinition(
+        id="UCP-006B",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 14(d)",
+        title="Package Count Parity (Packing List vs. B/L)",
+        severity="HIGH",
+        formula="packing_list.total_packages == bl.total_packages",
+        description="Verifies identical crate/carton tally between Packing List and carrier Bill of Lading.",
+        action_owner="Freight Forwarder / Shipping Line",
+    ),
+    RuleDefinition(
+        id="UCP-006C",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 14(d)",
+        title="Invoice vs. Packing List Weight Parity",
+        severity="HIGH",
+        formula="inv.gross == pl.gross and inv.net == pl.net",
+        description="Ensures Commercial Invoice and Packing List declare identical Gross and Net kilogram weights.",
+        action_owner="Exporter Documentation Team",
+    ),
+    RuleDefinition(
+        id="UCP-006D",
+        category="ISBP 821",
+        standard_ref="ISBP 821 Para. M5 / ICEGATE",
+        title="Physical Tare Weight Invariant (Net <= Gross)",
+        severity="HIGH",
+        formula="doc.net_weight_kg <= doc.gross_weight_kg",
+        description="Prevents transposed Net/Gross weight submissions that trigger automatic customs holds.",
+        action_owner="Exporter Documentation Team",
+    ),
+    RuleDefinition(
+        id="UCP-007A",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 20(a)(iii)",
+        title="Port of Loading Consistency",
+        severity="HIGH",
+        formula="normalize_port(lc.port_of_loading) == normalize_port(bl.port_of_loading)",
+        description="Matches UN/LOCODE and Indian port aliases (e.g. JNPT == INNSA == Nhava Sheva).",
+        action_owner="Freight Forwarder / Shipping Line",
+    ),
+    RuleDefinition(
+        id="UCP-007B",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 20(a)(iii)",
+        title="Port of Discharge Consistency",
+        severity="HIGH",
+        formula="normalize_port(lc.port_of_discharge) == normalize_port(bl.port_of_discharge)",
+        description="Matches destination port UN/LOCODE aliases between LC Field 44F and Bill of Lading.",
+        action_owner="Freight Forwarder / Shipping Line",
+    ),
+    RuleDefinition(
+        id="UCP-007C",
+        category="Incoterms 2020",
+        standard_ref="UCP 600 Art. 14(d) & Incoterms 2020",
+        title="Incoterm Code & Named Place Match",
+        severity="HIGH",
+        formula="code(lc.incoterm) == code(inv.incoterm) and place(lc.incoterm) == place(inv.incoterm)",
+        description="Detects both trade-term conflicts (CIF vs FOB) and named-place conflicts (Rotterdam vs Hamburg).",
+        action_owner="Exporter Documentation Team",
+    ),
+    RuleDefinition(
+        id="UCP-007D",
+        category="Incoterms 2020",
+        standard_ref="UCP 600 Art. 14(d) & Incoterms 2020",
+        title="Freight Terms vs. Prepaid Incoterm",
+        severity="HIGH",
+        formula="not (code(lc.incoterm) in PREPAID_TERMS and 'COLLECT' in bl.freight_terms)",
+        description="Flags CIF/CFR/CIP/CPT/DAP/DDP shipments illegally paired with FREIGHT COLLECT Bills of Lading.",
+        action_owner="Freight Forwarder / Shipping Line",
+    ),
+    RuleDefinition(
+        id="UCP-007E",
+        category="UCP 600",
+        standard_ref="UCP 600 Art. 27",
+        title="Clean On Board Bill of Lading",
+        severity="CRITICAL",
+        formula="bl.clean_on_board is True",
+        description="Rejects claused/unclean transport documents bearing defective-cargo or packaging notations.",
+        action_owner="Freight Forwarder / Shipping Line",
+    ),
+    RuleDefinition(
+        id="IND-001A",
+        category="ICEGATE / DGFT",
+        standard_ref="ICEGATE Tariff Schema",
+        title="8-Digit ITC-HS Code Format",
+        severity="MEDIUM",
+        formula="all(len(digits_only(code)) == 8 for code in [lc.hs, inv.hs, pl.hs])",
+        description="Enforces mandatory 8-digit Indian Customs Tariff HS length prior to Shipping Bill generation.",
+        action_owner="Customs House Agent (CHA)",
+    ),
+    RuleDefinition(
+        id="IND-001",
+        category="ICEGATE / DGFT",
+        standard_ref="ICEGATE / DGFT & UCP 600 Art. 14(d)",
+        title="Cross-Document ITC-HS Tariff Parity",
+        severity="HIGH",
+        formula="len({digits_only(lc.hs), digits_only(inv.hs), digits_only(pl.hs)}) <= 1",
+        description="Stops tariff classification mismatches across LC, Invoice, and Packing List that freeze RoDTEP scrolls.",
+        action_owner="Customs House Agent (CHA)",
+    ),
+    RuleDefinition(
+        id="IND-002",
+        category="ICEGATE / DGFT",
+        standard_ref="DGFT Foreign Trade Policy 2023",
+        title="Mandatory RoDTEP Intent Declaration",
+        severity="HIGH",
+        formula="invoice.rodtep_declaration_present is True",
+        description="Guards against forfeiting ~1.0% Ch. 84 RoDTEP duty remission due to omitted Invoice footer declaration.",
+        action_owner="Customs House Agent (CHA)",
+    ),
+]
+
+
+def _build_rule_evaluations(
+    bundle: DocumentBundle,
+    discrepancies: list[Discrepancy],
+    presentation_deadline: Optional[date],
+    audit_date: Optional[date],
+) -> tuple[list[RuleEvaluation], int, int]:
+    """Build complete PASS / FAIL / SKIPPED proof trace for every rule in RULE_CATALOG."""
+    failed_by_id = {d.id: d for d in discrepancies}
+    lc = bundle.letter_of_credit
+    inv = bundle.commercial_invoice
+    pl = bundle.packing_list
+    bl = bundle.bill_of_lading
+
+    def _prereq_missing(rule_id: str) -> Optional[str]:
+        if rule_id in {"UCP-001", "UCP-007A", "UCP-007B", "UCP-007D"} and not (lc and bl):
+            return "Requires both Letter of Credit and Bill of Lading."
+        if rule_id == "UCP-002" and not (lc and (inv or bl)):
+            return "Requires Letter of Credit plus Invoice or Bill of Lading."
+        if rule_id in {"UCP-003", "UCP-003W"}:
+            if not (lc and bl and presentation_deadline):
+                return "Requires Letter of Credit and Bill of Lading."
+            if audit_date is None:
+                return "No audit_date provided for deadline check."
+            if rule_id == "UCP-003W" and "UCP-003" in failed_by_id:
+                return "Skipped: Presentation deadline already missed (UCP-003)."
+        if rule_id in {"UCP-004A", "UCP-004B", "UCP-005", "UCP-007C"} and not (lc and inv):
+            return "Requires both Letter of Credit and Commercial Invoice."
+        if rule_id == "UCP-004B" and "UCP-004A" in failed_by_id:
+            return "Skipped: Invoice currency does not match LC currency (UCP-004A)."
+        if rule_id in {"UCP-006A", "UCP-006B"} and not (pl and bl):
+            return "Requires both Packing List and Bill of Lading."
+        if rule_id == "UCP-006C" and not (inv and pl):
+            return "Requires both Commercial Invoice and Packing List."
+        if rule_id == "UCP-006D" and not (inv or pl):
+            return "Requires Commercial Invoice or Packing List."
+        if rule_id == "UCP-007E" and not bl:
+            return "Requires Bill of Lading."
+        hs_count = sum(bool(x) for x in [lc and lc.hs_code, inv and inv.hs_code, pl and pl.hs_code])
+        if rule_id == "IND-001A" and hs_count < 1:
+            return "No ITC-HS codes present in bundle."
+        if rule_id == "IND-001" and hs_count < 2:
+            return "Requires at least 2 documents with ITC-HS codes for cross-document parity."
+        if rule_id == "IND-002" and not inv:
+            return "Requires Commercial Invoice."
+        return None
+
+    evaluations: list[RuleEvaluation] = []
+    checked = 0
+    passed = 0
+    for rule in RULE_CATALOG:
+        if rule.id in failed_by_id:
+            d = failed_by_id[rule.id]
+            checked += 1
+            evaluations.append(
+                RuleEvaluation(
+                    id=rule.id,
+                    category=rule.category,
+                    standard_ref=rule.standard_ref,
+                    title=rule.title,
+                    severity=rule.severity,
+                    formula=rule.formula,
+                    status="FAIL",
+                    detail=f"Found: {d.found_value} (Expected: {d.expected_value})",
+                )
+            )
+            continue
+
+        skip_reason = _prereq_missing(rule.id)
+        if skip_reason:
+            evaluations.append(
+                RuleEvaluation(
+                    id=rule.id,
+                    category=rule.category,
+                    standard_ref=rule.standard_ref,
+                    title=rule.title,
+                    severity=rule.severity,
+                    formula=rule.formula,
+                    status="SKIPPED",
+                    detail=skip_reason,
+                )
+            )
+            continue
+
+        checked += 1
+        passed += 1
+        pass_detail = "Invariant satisfied with exact deterministic comparison."
+        if rule.id == "UCP-001" and lc and bl:
+            pass_detail = f"B/L on-board {bl.shipped_on_board_date.isoformat()} <= LC latest {lc.latest_shipment_date.isoformat()}."
+        elif rule.id == "UCP-003" and presentation_deadline and audit_date:
+            pass_detail = f"Audit date {audit_date.isoformat()} <= cutoff {presentation_deadline.isoformat()}."
+        elif rule.id == "UCP-004B" and lc and inv:
+            cap = (lc.max_amount * (Decimal("1") + lc.tolerance_pct / Decimal("100"))).quantize(Decimal("0.01"))
+            pass_detail = f"Invoice {_fmt_money(inv.total_amount, inv.currency)} <= cap {_fmt_money(cap, lc.currency)}."
+        elif rule.id == "UCP-006B" and pl and bl:
+            pass_detail = f"Package tally matched: {pl.total_packages} == {bl.total_packages}."
+        elif rule.id == "UCP-007D" and lc and bl:
+            pass_detail = f"Incoterm {lc.incoterm} consistent with B/L '{bl.freight_terms}'."
+        elif rule.id == "UCP-007E" and bl:
+            pass_detail = f"B/L {bl.bl_number} verified Clean On Board."
+        elif rule.id == "IND-002" and inv:
+            pass_detail = "Mandatory DGFT RoDTEP claim statement present on Invoice."
+
+        evaluations.append(
+            RuleEvaluation(
+                id=rule.id,
+                category=rule.category,
+                standard_ref=rule.standard_ref,
+                title=rule.title,
+                severity=rule.severity,
+                formula=rule.formula,
+                status="PASS",
+                detail=pass_detail,
+            )
+        )
+
+    return evaluations, checked, passed
 
 # Standard indicative fees/rates for Indian automotive/engineering exports (Ch. 84)
 BANK_DISCREPANCY_FEE_PER_ISSUE_USD = Decimal("125.00")
@@ -121,10 +445,13 @@ def _find_missing_spec_clauses(lc_desc: str, inv_desc: str) -> list[str]:
     Tolerates harmless punctuation differences inside modifier clauses (e.g., missing comma)
     while strictly requiring every substantive material, grade, and process token from LC Field 45A.
     """
-    inv_words = set(re.findall(r"[a-z0-9]+", (inv_desc or "").lower()))
+    # Normalize hyphenated alloy/standard codes (e.g., "EN-24" -> "EN24", "SS-316L" -> "SS316L")
+    lc_norm_desc = re.sub(r"\b([A-Za-z]{1,4})-(\d{2,5}[A-Za-z]?)\b", r"\1\2", lc_desc or "")
+    inv_norm_desc = re.sub(r"\b([A-Za-z]{1,4})-(\d{2,5}[A-Za-z]?)\b", r"\1\2", inv_desc or "")
+    inv_words = set(re.findall(r"[a-z0-9]+", inv_norm_desc.lower()))
     missing: list[str] = []
 
-    clause_parts = [p.strip() for p in re.split(r"[—–;:,|]+", lc_desc or "") if p.strip()]
+    clause_parts = [p.strip() for p in re.split(r"[—–;:,|]+", lc_norm_desc) if p.strip()]
     for idx, part in enumerate(clause_parts):
         part_words = [
             w
@@ -915,6 +1242,9 @@ def verify_bundle(
     )
 
     email_draft = _build_amendment_email(bundle, discrepancies, presentation_deadline, exposure)
+    rule_evaluations, rules_checked, rules_passed = _build_rule_evaluations(
+        bundle, discrepancies, presentation_deadline, audit_date
+    )
 
     return AuditReport(
         status=status,
@@ -930,4 +1260,7 @@ def verify_bundle(
         discrepancies=discrepancies,
         amendment_email_draft=email_draft,
         processing_ms=processing_ms,
+        rules_checked=rules_checked,
+        rules_passed=rules_passed,
+        rule_evaluations=rule_evaluations,
     )
