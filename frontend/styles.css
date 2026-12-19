@@ -313,6 +313,20 @@ progress.pipeline-progress:indeterminate {
   scroll-margin-top: 76px;
 }
 
+/* Toast entrance animation (@starting-style per Modern Web Guidance) */
+.toast-card {
+  pointer-events: auto;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+}
+@starting-style {
+  .toast-card {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
 /* Strict reduced-motion policy */
 @media (prefers-reduced-motion: reduce) {
   progress.pipeline-progress {

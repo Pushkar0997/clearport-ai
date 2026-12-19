@@ -1,59 +1,84 @@
-"""ClearPort AI — FastAPI Application Entrypoint (Stateless Cloud Run Ready)."""
+"""ClearPort AI — FastAPI Application Entrypoint (Stateless Cloud Run Ready).
+
+Feature overview & use cases:
+- Serves the 6-view Maritime Compliance OS SPA (`/`, `/workbench`, `/trade-intel`,
+  `/documents`, `/rules`, `/api-console`) alongside versioned static assets and sample PDFs.
+- Layer 1 + Layer 2 PDF audit endpoints (`GET /api/sample-packet`, `POST /api/audit`)
+  with bounded chunked streaming, HTTP 422 Non-Trade PDF Guard, and 429/503 retry/fallback.
+- Closed-loop inline Fix & Re-Audit (`POST /api/reaudit`) and direct rule verification
+  (`GET /api/rules`, `POST /api/verify-bundle`).
+- Executive ReportLab PDF dossier download (`POST /api/audit/report-pdf`).
+- Live Google Search-grounded Route Disruption + Demurrage (`POST /api/trade-intel/route`)
+  and Cargo Insurance / Incoterms 2020 / ITC-HS Advisory (`POST /api/trade-intel/advisory`).
+"""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import logging
-import os
 import time
 from datetime import date
 from pathlib import Path
 from typing import Literal, Optional
 
-from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 
-from backend.extractor import (
+from backend.config import (
+    BASE_DIR,
     MAX_FILE_BYTES,
+    MAX_FILES_PER_AUDIT,
+    MAX_PDF_SIZE_MB,
     MAX_TOTAL_BYTES,
-    MAX_UPLOAD_FILES,
-    ExtractionError,
-    ValidationUploadError,
-    extract_trade_documents,
+    READ_CHUNK_BYTES,
+    SERVICE_NAME,
+    GeminiTransientError,
+    configure_logging,
     get_configured_model,
-    get_sample_clean_bundle,
-    get_sample_trapped_bundle,
+    get_cors_origins,
+    get_model_fallback_chain,
     is_gemini_configured,
     is_mock_fallback_enabled,
+    log_function_call,
+)
+from backend.extractor import (
+    MAX_UPLOAD_FILES,
+    ExtractionError,
+    NonTradeDocumentError,
+    ValidationUploadError,
+    extract_trade_documents,
+    get_sample_clean_bundle,
+    get_sample_trapped_bundle,
     sanitize_filename,
 )
+from backend.report_pdf import generate_audit_report_pdf, safe_pdf_download_name
 from backend.schemas import (
     AuditReport,
     DocumentBundle,
     DocumentDigest,
+    ReauditRequest,
+    RouteIntelRequest,
+    RouteIntelResponse,
     RuleDefinition,
     SamplePacketMetadata,
     SamplePacketResponse,
+    TradeAdvisoryRequest,
+    TradeAdvisoryResponse,
+)
+from backend.trade_intel import (
+    TradeIntelError,
+    generate_route_intelligence,
+    generate_trade_advisory,
 )
 from backend.verifier import RULE_CATALOG, verify_bundle
 
-load_dotenv()
+logger = configure_logging()
 
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-)
-logger = logging.getLogger("clearport-ai")
-
-BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 FRONTEND_INDEX = FRONTEND_DIR / "index.html"
 FRONTEND_ASSETS_DIR = FRONTEND_DIR / "assets"
 SAMPLE_DATA_DIR = BASE_DIR / "sample_data"
-READ_CHUNK_BYTES = 1024 * 1024  # 1 MB bounded streaming chunk
 SAMPLE_REFERENCE_AUDIT_DATE = date(2026, 12, 18)
 
 ALLOWED_STATIC_ASSETS = {
@@ -84,7 +109,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=get_cors_origins(),
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
@@ -118,7 +143,7 @@ async def _read_bounded_uploads(files: list[UploadFile]) -> list[tuple[str, byte
                 if len(buf) > MAX_FILE_BYTES:
                     raise HTTPException(
                         status_code=400,
-                        detail=f"Uploaded file '{safe_name}' exceeds the 10 MB per-file limit.",
+                        detail=f"Uploaded file '{safe_name}' exceeds the {MAX_PDF_SIZE_MB} MB per-file limit.",
                     )
                 if total_bytes + len(buf) > MAX_TOTAL_BYTES:
                     raise HTTPException(
@@ -153,6 +178,7 @@ def _compute_sample_digests() -> list[DocumentDigest]:
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/workbench", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/trade-intel", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/documents", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/rules", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/api-console", response_class=HTMLResponse, include_in_schema=False)
@@ -196,12 +222,16 @@ async def serve_frontend_asset(asset_name: str) -> FileResponse:
 @app.get("/health")
 async def health_check() -> dict[str, object]:
     """Liveness and configuration readiness endpoint for Cloud Run."""
+    chain = get_model_fallback_chain()
     return {
         "status": "ok",
-        "service": "clearport-ai",
+        "service": SERVICE_NAME,
         "model": get_configured_model(),
+        "fallback_models": chain[1:],
         "gemini_configured": is_gemini_configured(),
         "mock_fallback_enabled": is_mock_fallback_enabled(),
+        "max_pdf_size_mb": MAX_PDF_SIZE_MB,
+        "max_files_per_audit": MAX_FILES_PER_AUDIT,
     }
 
 
@@ -216,7 +246,12 @@ async def download_sample_pdf(filename: str) -> FileResponse:
             status_code=404,
             detail="Sample PDFs have not been generated yet. Run sample_data/generate_samples.py.",
         )
-    return FileResponse(pdf_path, media_type="application/pdf", filename=filename)
+    return FileResponse(
+        pdf_path,
+        media_type="application/pdf",
+        content_disposition_type="inline",
+        filename=filename,
+    )
 
 
 @app.get("/api/sample-packet", response_model=SamplePacketResponse)
@@ -278,6 +313,10 @@ async def run_sample_packet(
             bundle, extraction_mode, model_used = await asyncio.to_thread(
                 extract_trade_documents, loaded_pdfs
             )
+        except NonTradeDocumentError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except GeminiTransientError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         except ExtractionError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
     else:
@@ -340,11 +379,118 @@ async def verify_bundle_endpoint(
     return report.model_copy(update={"processing_ms": elapsed_ms})
 
 
+@app.post("/api/reaudit", response_model=AuditReport)
+async def reaudit_edited_bundle(
+    payload: ReauditRequest,
+    audit_date: Optional[date] = Query(
+        default=None,
+        description="Optional ISO YYYY-MM-DD audit date override for UCP 600 Art. 14(c) deadline checks.",
+    ),
+) -> AuditReport:
+    """Closed-loop Fix & Re-Audit: re-verify an inline-edited DocumentBundle deterministically."""
+    started = time.perf_counter()
+    effective_date = audit_date or payload.audit_date or date.today()
+    log_function_call(
+        logger,
+        "reaudit_edited_bundle",
+        audit_date=str(effective_date),
+        has_lc=payload.extracted_bundle.letter_of_credit is not None,
+        has_inv=payload.extracted_bundle.commercial_invoice is not None,
+        has_pl=payload.extracted_bundle.packing_list is not None,
+        has_bl=payload.extracted_bundle.bill_of_lading is not None,
+    )
+    report = verify_bundle(
+        payload.extracted_bundle,
+        extraction_mode="reaudit_inline",
+        model_used="deterministic-python-reaudit",
+        processing_ms=0,
+        audit_date=effective_date,
+    )
+    elapsed_ms = max(1, int((time.perf_counter() - started) * 1000))
+    logger.info(
+        "Re-audit completed | status=%s | discrepancies=%d | elapsed_ms=%d",
+        report.status,
+        report.discrepancy_count,
+        elapsed_ms,
+    )
+    return report.model_copy(update={"processing_ms": elapsed_ms})
+
+
+@app.post("/api/audit/report-pdf")
+async def export_audit_report_pdf(report: AuditReport) -> Response:
+    """Generate and stream an executive ClearPort AI Pre-Audit Report PDF (`application/pdf`)."""
+    log_function_call(
+        logger,
+        "export_audit_report_pdf",
+        status=report.status,
+        discrepancy_count=report.discrepancy_count,
+    )
+    try:
+        pdf_bytes = await asyncio.to_thread(generate_audit_report_pdf, report)
+    except Exception as exc:
+        logger.exception("Failed to generate compliance PDF report")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to render compliance PDF report. Please verify report fields and retry.",
+        ) from exc
+    filename = safe_pdf_download_name(report)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/trade-intel/route", response_model=RouteIntelResponse)
+async def trade_intel_route(payload: RouteIntelRequest) -> RouteIntelResponse:
+    """Live Google Search-grounded route disruption intelligence + deterministic demurrage calculator."""
+    log_function_call(
+        logger,
+        "trade_intel_route",
+        origin_port=payload.origin_port,
+        destination_port=payload.destination_port,
+        delay_days=payload.delay_days,
+    )
+    try:
+        return await asyncio.to_thread(generate_route_intelligence, payload)
+    except GeminiTransientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except TradeIntelError as exc:
+        status_code = 503 if "GEMINI_API_KEY is not configured" in str(exc) else 502
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/trade-intel/advisory", response_model=TradeAdvisoryResponse)
+async def trade_intel_advisory(payload: TradeAdvisoryRequest) -> TradeAdvisoryResponse:
+    """Deterministic Incoterms 2020 & marine insurance + live Google Search HS market advisor."""
+    log_function_call(
+        logger,
+        "trade_intel_advisory",
+        incoterm=payload.incoterm,
+        hs_code=payload.hs_code,
+        origin_port=payload.origin_port,
+        destination_port=payload.destination_port,
+    )
+    try:
+        return await asyncio.to_thread(generate_trade_advisory, payload)
+    except GeminiTransientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except TradeIntelError as exc:
+        status_code = 503 if "GEMINI_API_KEY is not configured" in str(exc) else 502
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+
 @app.post("/api/audit", response_model=AuditReport)
 async def audit_uploaded_pdfs(files: list[UploadFile] = File(...)) -> AuditReport:
     """Accept 1-6 export PDFs, run Gemini 4 multimodal extraction + deterministic UCP 600 audit."""
     started = time.perf_counter()
     pdf_payloads = await _read_bounded_uploads(files)
+    log_function_call(
+        logger,
+        "audit_uploaded_pdfs",
+        file_count=len(pdf_payloads),
+        filenames=[name for name, _ in pdf_payloads],
+    )
 
     try:
         bundle, extraction_mode, model_used = await asyncio.to_thread(
@@ -352,14 +498,19 @@ async def audit_uploaded_pdfs(files: list[UploadFile] = File(...)) -> AuditRepor
         )
     except ValidationUploadError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except NonTradeDocumentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except GeminiTransientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except ExtractionError as exc:
         status_code = 503 if "GEMINI_API_KEY is not configured" in str(exc) else 502
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
     elapsed_ms = max(1, int((time.perf_counter() - started) * 1000))
     logger.info(
-        "Audit completed | mode=%s | files=%d | elapsed_ms=%d",
+        "Audit completed | mode=%s | model=%s | files=%d | elapsed_ms=%d",
         extraction_mode,
+        model_used,
         len(pdf_payloads),
         elapsed_ms,
     )

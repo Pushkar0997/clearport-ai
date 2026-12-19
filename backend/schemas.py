@@ -1,12 +1,22 @@
-"""Strict Pydantic v2 schemas for ClearPort AI trade-document extraction and UCP 600 verification."""
+"""Strict Pydantic v2 schemas for ClearPort AI trade-document extraction, UCP 600 verification,
+closed-loop re-audits, PDF reporting, and Google Search-grounded trade intelligence.
+
+Feature overview & use cases:
+- Enforces exact Decimal monetary/weight bounds (preventing float drift and Decimal overflow).
+- Defines contracts for Layer 1 multimodal extraction, Layer 2 deterministic verification,
+  inline re-audit (`POST /api/reaudit`), live maritime route disruption intelligence
+  (`POST /api/trade-intel/route`), and cargo insurance / Incoterms / HS market advisory
+  (`POST /api/trade-intel/advisory`).
+"""
 
 from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
 
 # Keep Decimal precision in Python arithmetic while emitting clean JSON numbers for API consumers.
 JsonDecimal = Annotated[
@@ -16,7 +26,8 @@ JsonDecimal = Annotated[
 
 SeverityLevel = Literal["CRITICAL", "HIGH", "MEDIUM"]
 AuditStatus = Literal["REJECT_RISK", "WARNING", "CLEAR"]
-ExtractionMode = Literal["gemini_live", "mock_fixture"]
+ExtractionMode = Literal["gemini_live", "mock_fixture", "reaudit_inline"]
+IncotermCode = Literal["FOB", "CIF", "CFR", "EXW", "DDP", "FCA"]
 ActionOwner = Literal[
     "Exporter Documentation Team",
     "Freight Forwarder / Shipping Line",
@@ -38,6 +49,8 @@ class FieldCitation(BaseModel):
 
 
 MAX_TRADE_DECIMAL = Decimal("1000000000000")  # 1 trillion cap prevents Decimal quantize overflow (HTTP 422 instead of 500)
+MAX_DAILY_RATE_INR = Decimal("1000000000")  # 1 billion INR/day cap ensures multiplied totals stay bounded
+MAX_DERIVED_DECIMAL = Decimal("1000000000000000")  # 1 quadrillion cap for computed aggregates (demurrage, 110% cover)
 
 
 class LetterOfCredit(BaseModel):
@@ -230,3 +243,215 @@ class SamplePacketResponse(BaseModel):
 
     packet_metadata: SamplePacketMetadata
     audit_report: AuditReport
+
+
+# ---------------------------------------------------------------------------
+# Closed-Loop Fix & Re-Audit (POST /api/reaudit)
+# ---------------------------------------------------------------------------
+
+
+class ReauditRequest(BaseModel):
+    """Payload for closed-loop inline field fixes and instant deterministic re-verification.
+
+    Accepts either `{ "extracted_bundle": {...}, "audit_date": "YYYY-MM-DD" }`,
+    `{ "bundle": {...}, "audit_date": "YYYY-MM-DD" }`, or a flat `DocumentBundle` JSON object.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    extracted_bundle: DocumentBundle
+    audit_date: Optional[date] = None
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_bundle_aliases(cls, data: Any) -> Any:
+        """Allow callers to pass `bundle`, `extracted_bundle`, or a flat DocumentBundle directly."""
+        if isinstance(data, dict):
+            if "extracted_bundle" not in data:
+                if "bundle" in data and isinstance(data["bundle"], dict):
+                    return {**data, "extracted_bundle": data["bundle"]}
+                bundle_keys = {
+                    "letter_of_credit",
+                    "commercial_invoice",
+                    "packing_list",
+                    "bill_of_lading",
+                }
+                if any(k in data for k in bundle_keys):
+                    return {
+                        "extracted_bundle": data,
+                        "audit_date": data.get("audit_date"),
+                        "notes": data.get("notes"),
+                    }
+        return data
+
+
+# ---------------------------------------------------------------------------
+# Live Route, Disruption & Demurrage Intelligence (POST /api/trade-intel/route)
+# ---------------------------------------------------------------------------
+
+
+class GroundingSource(BaseModel):
+    """Verified public HTTP(S) web citation extracted from Gemini Google Search grounding."""
+
+    title: str
+    url: str
+    snippet: str = ""
+
+    @field_validator("url")
+    @classmethod
+    def _validate_http_url(cls, value: str) -> str:
+        """Reject non-HTTP(S) schemes such as javascript: or data: to prevent DOM XSS."""
+        cleaned = (value or "").strip()
+        parsed = urlparse(cleaned)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("Grounding source URL must be a valid http:// or https:// URL.")
+        return cleaned
+
+
+class DisruptionAlert(BaseModel):
+    """Single live maritime route, port congestion, weather, or geopolitical alert."""
+
+    title: str
+    severity: Literal["HIGH", "MEDIUM", "LOW"]
+    corridor_segment: str
+    summary: str
+    impact_days: str
+
+
+class DemurrageCostBreakdown(BaseModel):
+    """Deterministic Python Decimal calculation of port demurrage, detention, and LC delay penalty."""
+
+    delay_days: int = Field(ge=0, le=365)
+    daily_demurrage_inr: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    daily_detention_inr: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    demurrage_total_inr: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    detention_total_inr: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    lc_delay_penalty_inr: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    total_delay_cost_inr: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    total_delay_cost_usd_est: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    fx_rate_inr_per_usd: JsonDecimal = Field(gt=Decimal("0"))
+
+
+class RouteIntelRequest(BaseModel):
+    """Input parameters for live maritime disruption lookup and demurrage cost modeling."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    origin_port: str = Field(default="INNSA — JNPT Mumbai", min_length=2, max_length=140)
+    destination_port: str = Field(default="NLRTM — Rotterdam", min_length=2, max_length=140)
+    cargo_type: str = Field(
+        default="CNC Machined Alloy Steel Drive Shafts", min_length=2, max_length=200
+    )
+    container_value_inr: JsonDecimal = Field(
+        default=Decimal("12326250"), ge=Decimal("0"), le=MAX_TRADE_DECIMAL
+    )
+    delay_days: int = Field(default=5, ge=0, le=180)
+    daily_demurrage_inr: JsonDecimal = Field(
+        default=Decimal("18500"), ge=Decimal("0"), le=MAX_DAILY_RATE_INR
+    )
+    daily_detention_inr: JsonDecimal = Field(
+        default=Decimal("12000"), ge=Decimal("0"), le=MAX_DAILY_RATE_INR
+    )
+    lc_penalty_pct_per_week: JsonDecimal = Field(
+        default=Decimal("0.25"), ge=Decimal("0"), le=Decimal("25")
+    )
+    buyer_name: str = Field(default="RheinMetallics GmbH", max_length=160)
+    lc_number: str = Field(default="DB-DE-LC-2026-88412", max_length=80)
+
+
+class RouteIntelResponse(BaseModel):
+    """Live Google Search-grounded route disruption report + deterministic demurrage calculation."""
+
+    origin_port: str
+    destination_port: str
+    cargo_type: str
+    overall_risk_level: Literal["CRITICAL", "HIGH", "MODERATE", "LOW"]
+    risk_score: int = Field(ge=0, le=100)
+    executive_summary: str
+    disruption_alerts: list[DisruptionAlert] = Field(default_factory=list)
+    backup_routing_strategy: list[str] = Field(default_factory=list)
+    demurrage_breakdown: DemurrageCostBreakdown
+    delay_notice_email: str
+    sources: list[GroundingSource] = Field(default_factory=list)
+    search_queries: list[str] = Field(default_factory=list)
+    model_used: str
+    grounded_live: bool = True
+    processing_ms: int = Field(ge=0)
+    generated_at_utc: str
+    disclaimer: str
+
+
+# ---------------------------------------------------------------------------
+# Cargo Insurance, Incoterms & HS Market Advisor (POST /api/trade-intel/advisory)
+# ---------------------------------------------------------------------------
+
+
+class IncotermRiskMatrix(BaseModel):
+    """Deterministic ICC Incoterms 2020 risk, freight, insurance, and customs split."""
+
+    incoterm: IncotermCode
+    full_name: str
+    seller_risk_ends_at: str
+    buyer_risk_starts_at: str
+    insurance_obligation: str
+    freight_obligation: str
+    export_customs_owner: str
+    import_customs_owner: str
+    ucp600_watchout: str
+
+
+class InsuranceRecommendation(BaseModel):
+    """Cargo insurance clause guidance and UCP 600 Art. 28(f)(ii) 110% minimum cover calculation."""
+
+    recommended_clause: Literal[
+        "ICC-A (All Risks)", "ICC-B (Named Perils)", "ICC-C (Minimum Cover)"
+    ]
+    rationale: str
+    minimum_insured_value_usd: JsonDecimal = Field(ge=Decimal("0"), le=MAX_DERIVED_DECIMAL)
+    war_and_srcc_addon_recommended: bool = True
+    quote_comparison_checkpoints: list[str] = Field(default_factory=list)
+
+
+class HsMarketInsight(BaseModel):
+    """Live Google Search-grounded 8-digit ITC-HS market, tariff, certification, and RoDTEP check."""
+
+    hs_code: str
+    normalized_8digit: str
+    product_chapter_summary: str
+    top_importing_markets: list[str] = Field(default_factory=list)
+    typical_tariffs_and_certs: list[str] = Field(default_factory=list)
+    indian_export_incentives: list[str] = Field(default_factory=list)
+    compliance_watchouts: list[str] = Field(default_factory=list)
+
+
+class TradeAdvisoryRequest(BaseModel):
+    """Input payload for cargo insurance, Incoterms 2020, and 8-digit ITC-HS market advisory."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    cargo_type: str = Field(
+        default="CNC Machined Alloy Steel Drive Shafts (Grade EN24)", min_length=2, max_length=200
+    )
+    origin_port: str = Field(default="INNSA — JNPT Mumbai", min_length=2, max_length=140)
+    destination_port: str = Field(default="NLRTM — Rotterdam", min_length=2, max_length=140)
+    shipment_value_usd: JsonDecimal = Field(
+        default=Decimal("142500.00"), ge=Decimal("0"), le=MAX_TRADE_DECIMAL
+    )
+    incoterm: IncotermCode = "CIF"
+    hs_code: str = Field(default="8483.10.99", min_length=4, max_length=24)
+
+
+class TradeAdvisoryResponse(BaseModel):
+    """Combined deterministic Incoterms/insurance advice and live grounded HS market intelligence."""
+
+    incoterm_matrix: IncotermRiskMatrix
+    insurance: InsuranceRecommendation
+    hs_market: HsMarketInsight
+    sources: list[GroundingSource] = Field(default_factory=list)
+    search_queries: list[str] = Field(default_factory=list)
+    model_used: str
+    grounded_live: bool = True
+    processing_ms: int = Field(ge=0)
+    generated_at_utc: str
+    disclaimer: str

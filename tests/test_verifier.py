@@ -9,7 +9,16 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from types import SimpleNamespace
+
+from backend.config import (
+    GeminiTransientError,
+    call_gemini_interaction_with_retry,
+    sanitize_for_log,
+)
 from backend.extractor import (
+    NON_TRADE_PDF_MESSAGE,
+    NonTradeDocumentError,
     ValidationUploadError,
     get_sample_clean_bundle,
     get_sample_trapped_bundle,
@@ -17,6 +26,14 @@ from backend.extractor import (
     validate_pdf_uploads,
 )
 from backend.main import SAMPLE_PDF_FILES, app
+from backend.report_pdf import generate_audit_report_pdf
+from backend.schemas import GroundingSource, RouteIntelRequest, TradeAdvisoryRequest
+from backend.trade_intel import (
+    _extract_grounding_metadata,
+    build_deterministic_incoterm_matrix,
+    build_deterministic_insurance_baseline,
+    compute_demurrage_breakdown,
+)
 from backend.verifier import verify_bundle
 
 SAMPLE_DIR = Path(__file__).resolve().parent.parent / "sample_data"
@@ -223,7 +240,7 @@ def test_generated_sample_pdfs_exist_and_have_valid_pdf_headers() -> None:
         assert len(content) > 1500, f"Unexpectedly tiny PDF: {filename}"
 
 
-def test_fastapi_health_and_sample_packet_endpoints() -> None:
+def test_fastapi_health_and_sample_packet_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
     client = TestClient(app)
 
     health = client.get("/health")
@@ -231,6 +248,9 @@ def test_fastapi_health_and_sample_packet_endpoints() -> None:
     health_data = health.json()
     assert health_data["status"] == "ok"
     assert health_data["service"] == "clearport-ai"
+    assert health_data["max_pdf_size_mb"] == 10
+    assert health_data["max_files_per_audit"] == 6
+    assert isinstance(health_data["fallback_models"], list)
 
     trapped = client.get("/api/sample-packet")
     assert trapped.status_code == 200
@@ -255,6 +275,7 @@ def test_fastapi_health_and_sample_packet_endpoints() -> None:
     assert bad_upload.status_code == 400
 
     # live_gemini=true without GEMINI_API_KEY must return HTTP 503 cleanly (not 500)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     live_unconfigured = client.get("/api/sample-packet?live_gemini=true")
     assert live_unconfigured.status_code == 503
 
@@ -268,7 +289,7 @@ def test_fastapi_health_and_sample_packet_endpoints() -> None:
     # Modular frontend CSS/JS and multi-view SPA routes must return 200 OK
     assert client.get("/styles.css").status_code == 200
     assert client.get("/app.js").status_code == 200
-    for route in ("/", "/workbench", "/documents", "/rules", "/api-console"):
+    for route in ("/", "/workbench", "/trade-intel", "/documents", "/rules", "/api-console"):
         resp = client.get(route)
         assert resp.status_code == 200
         assert "ClearPort AI" in resp.text
@@ -404,4 +425,274 @@ def test_claused_bill_of_lading_and_tight_presentation_window_and_named_place() 
 def test_windows_path_filename_sanitization() -> None:
     assert sanitize_filename(r"C:\Users\Exporter\Docs\01 LC (final).pdf") == "01_LC__final_.pdf"
     assert sanitize_filename("../../etc/passwd") == "passwd"
+
+
+# ---------------------------------------------------------------------------
+# 4. New Production Features: Closed-Loop Re-Audit, PDF Export, 422 Guard, Trade Intel
+# ---------------------------------------------------------------------------
+
+
+def test_reaudit_endpoint_flips_trapped_packet_to_clear_after_inline_fixes() -> None:
+    client = TestClient(app)
+
+    # First confirm trapped bundle stays REJECT_RISK via /api/reaudit
+    trapped = get_sample_trapped_bundle()
+    before_resp = client.post(
+        "/api/reaudit",
+        json={"extracted_bundle": trapped.model_dump(mode="json"), "audit_date": "2026-12-18"},
+    )
+    assert before_resp.status_code == 200
+    before = before_resp.json()
+    assert before["status"] == "REJECT_RISK"
+    assert before["discrepancy_count"] == 5
+    assert before["extraction_mode"] == "reaudit_inline"
+
+    # Now fix all 4 planted traps inline and re-verify -> must flip to CLEAR (0 discrepancies, $0 exposure)
+    assert trapped.letter_of_credit is not None
+    assert trapped.commercial_invoice is not None
+    assert trapped.packing_list is not None
+    assert trapped.bill_of_lading is not None
+    fixed = trapped.model_copy(
+        update={
+            "bill_of_lading": trapped.bill_of_lading.model_copy(
+                update={
+                    "shipped_on_board_date": date(2026, 12, 9),
+                    "gross_weight_kg": Decimal("4820.00"),
+                }
+            ),
+            "commercial_invoice": trapped.commercial_invoice.model_copy(
+                update={
+                    "goods_description": trapped.letter_of_credit.goods_description,
+                    "hs_code": trapped.letter_of_credit.hs_code,
+                    "rodtep_declaration_present": True,
+                }
+            ),
+        }
+    )
+    after_resp = client.post(
+        "/api/reaudit",
+        json={"extracted_bundle": fixed.model_dump(mode="json"), "audit_date": "2026-12-18"},
+    )
+    assert after_resp.status_code == 200
+    after = after_resp.json()
+    assert after["status"] == "CLEAR"
+    assert after["discrepancy_count"] == 0
+    assert after["risk_score"] == 0
+    assert after["financial_exposure"]["total_direct_exposure_usd"] == 0.0
+
+
+def test_audit_report_pdf_endpoint_returns_valid_pdf_bytes() -> None:
+    client = TestClient(app)
+    sample = client.get("/api/sample-packet").json()["audit_report"]
+
+    pdf_resp = client.post("/api/audit/report-pdf", json=sample)
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.headers["content-type"] == "application/pdf"
+    assert "ClearPort-PreAudit-DB-DE-LC-2026-88412.pdf" in pdf_resp.headers["content-disposition"]
+    assert pdf_resp.content.startswith(b"%PDF-")
+    assert len(pdf_resp.content) > 2500
+
+    # Clean CLEAR report also renders valid PDF cleanly
+    clean_sample = client.get("/api/sample-packet?scenario=clean").json()["audit_report"]
+    clean_pdf = client.post("/api/audit/report-pdf", json=clean_sample)
+    assert clean_pdf.status_code == 200
+    assert clean_pdf.content.startswith(b"%PDF-")
+
+
+def test_non_trade_pdf_upload_returns_friendly_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Uploading a random resume/blank PDF must exercise extractor.py's real guard -> HTTP 422."""
+    import backend.extractor as ext_mod
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-for-unit-test")
+
+    def _fake_non_trade_interaction(**_kwargs: object) -> tuple[object, str, bool]:
+        payload = '{"is_trade_document_bundle": false, "non_trade_reason": "Resume / CV document"}'
+        return SimpleNamespace(status="completed", output_text=payload), "gemini-4-neon", False
+
+    monkeypatch.setattr(ext_mod, "call_gemini_interaction_with_retry", _fake_non_trade_interaction)
+    client = TestClient(app)
+    minimal_pdf = b"%PDF-1.4\n1 0 obj<< /Type /Catalog >>endobj\n%%EOF"
+    resp = client.post(
+        "/api/audit",
+        files=[("files", ("random_resume.pdf", minimal_pdf, "application/pdf"))],
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == NON_TRADE_PDF_MESSAGE
+
+
+def test_deterministic_demurrage_incoterm_insurance_and_log_sanitization() -> None:
+    # Deterministic demurrage math (Decimal precision + large upper-bound safety)
+    req = RouteIntelRequest(
+        container_value_inr=Decimal("10000000"),
+        delay_days=7,
+        daily_demurrage_inr=Decimal("20000"),
+        daily_detention_inr=Decimal("10000"),
+        lc_penalty_pct_per_week=Decimal("0.50"),
+    )
+    dem = compute_demurrage_breakdown(req)
+    assert dem.demurrage_total_inr == Decimal("140000.00")
+    assert dem.detention_total_inr == Decimal("70000.00")
+    assert dem.lc_delay_penalty_inr == Decimal("50000.00")
+    assert dem.total_delay_cost_inr == Decimal("260000.00")
+    assert dem.total_delay_cost_usd_est > Decimal("0")
+
+    max_req = RouteIntelRequest(
+        container_value_inr=Decimal("950000000000"),
+        delay_days=180,
+        daily_demurrage_inr=Decimal("1000000000"),
+        daily_detention_inr=Decimal("1000000000"),
+        lc_penalty_pct_per_week=Decimal("25"),
+    )
+    assert compute_demurrage_breakdown(max_req).total_delay_cost_inr > Decimal("0")
+
+    # Deterministic Incoterms 2020 + UCP 600 Art. 28 110% marine cover (incl. huge values & word boundaries)
+    cif_matrix = build_deterministic_incoterm_matrix("CIF")
+    assert "FREIGHT PREPAID" in cif_matrix.freight_obligation
+    adv_req = TradeAdvisoryRequest(
+        cargo_type="CNC Machined Alloy Steel Drive Shafts",
+        origin_port="INNSA — JNPT Mumbai",
+        destination_port="NLRTM — Rotterdam",
+        shipment_value_usd=Decimal("142500.00"),
+        incoterm="CIF",
+        hs_code="8483.10.99",
+    )
+    clause, min_cover, war_srcc = build_deterministic_insurance_baseline(adv_req)
+    assert clause == "ICC-A (All Risks)"
+    assert min_cover == Decimal("156750.00")
+    assert war_srcc is True
+
+    # East Asian corridor must NOT false-positive on "usa" in Busan, "med" in Ahmedabad, or "uk" in Fukuoka
+    asia_req = TradeAdvisoryRequest(
+        cargo_type="CNC Machined Alloy Steel Drive Shafts",
+        origin_port="Ahmedabad ICD, India",
+        destination_port="Busan / Fukuoka, East Asia",
+        shipment_value_usd=Decimal("950000000000"),
+        incoterm="FOB",
+        hs_code="8483.10.99",
+    )
+    _, asia_cover, asia_war = build_deterministic_insurance_baseline(asia_req)
+    assert asia_cover == Decimal("1045000000000.00")
+    assert asia_war is False
+
+    # Log sanitizer strips inline PDF base64 data & redacts embedded keys/tokens in arbitrary strings
+    fake_aq = "AQ." + "FakeTestKey0000000000"
+    fake_aiza = "AIza" + "FakeTestKey0000000000"
+    sanitized = sanitize_for_log(
+        {
+            "api_key": fake_aq,
+            "data": "A" * 500,
+            "misc_header": f"Error calling https://api.example/?key={fake_aiza}",
+            "embedded_aq": f"Auth failure for {fake_aq} in header",
+            "bearer_err": "Authorization failed: Bearer sk-test0000000000",
+            "pdf_blob": "JVBERi0xLjQKMSAwIG9iaiA8PCAvVHlwZSAvQ2F0YWxvZyA+Pg==",
+            "safe_model": "gemini-4-neon",
+        }
+    )
+    assert sanitized["api_key"] == "<REDACTED>"
+    assert sanitized["data"].startswith("<inline_data:")
+    assert "FakeTestKey" not in sanitized["misc_header"]
+    assert "FakeTestKey" not in sanitized["embedded_aq"]
+    assert "sk-test" not in sanitized["bearer_err"]
+    assert "JVBERi0" not in sanitized["pdf_blob"]
+    assert sanitized["safe_model"] == "gemini-4-neon"
+
+
+def test_grounding_url_xss_guard_cap_pdf_pagination_inline_sample_and_503_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Grounding URL validation blocks javascript:/data: URIs and enforces strict 12-source cap
+    with pytest.raises(Exception):
+        GroundingSource(title="Bad", url="javascript:alert(1)")
+
+    anns = [
+        SimpleNamespace(type="url_citation", title="XSS1", url="javascript:alert(1)", start_index=0, end_index=4),
+        SimpleNamespace(type="url_citation", title="XSS2", url="data:text/html,<script>", start_index=0, end_index=4),
+    ] + [
+        SimpleNamespace(
+            type="url_citation",
+            title=f"Source {i}",
+            url=f"https://example.com/news/{i}",
+            start_index=0,
+            end_index=4,
+        )
+        for i in range(18)
+    ]
+    fake_interaction = SimpleNamespace(
+        steps=[
+            SimpleNamespace(
+                type="google_search_call",
+                arguments=SimpleNamespace(queries=["INNSA NLRTM shipping"]),
+            ),
+            SimpleNamespace(
+                type="model_output",
+                content=[SimpleNamespace(text="Maritime alert text", annotations=anns[:8])],
+            ),
+            SimpleNamespace(
+                type="model_output",
+                content=[SimpleNamespace(text="More alert text", annotations=anns[8:])],
+            ),
+        ]
+    )
+    sources, queries = _extract_grounding_metadata(fake_interaction)
+    assert len(sources) == 12
+    assert all(s.url.startswith("https://") for s in sources)
+    assert queries == ["INNSA NLRTM shipping"]
+
+    # 2. ReportLab PDF handles multi-page 100-line amendment drafts & XML special chars without LayoutError
+    trapped_report = verify_bundle(get_sample_trapped_bundle(), audit_date=date(2026, 12, 18))
+    long_draft = "\n".join(
+        f"{i}. [CRITICAL] Check <Field 45A> & \"Grade EN24\" > 0 for LC DB-DE-LC-2026-88412"
+        for i in range(1, 120)
+    )
+    big_report = trapped_report.model_copy(update={"amendment_email_draft": long_draft})
+    pdf_bytes = generate_audit_report_pdf(big_report)
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 4000
+
+    # 3. Sample PDF endpoint serves inline Content-Disposition for browser <iframe> rendering
+    client = TestClient(app)
+    sample_pdf_resp = client.get("/sample-pdfs/01_Letter_of_Credit.pdf")
+    assert sample_pdf_resp.status_code == 200
+    assert sample_pdf_resp.headers["content-disposition"].startswith("inline;")
+
+    # 4. 503 transient failure retries and falls back to secondary model cleanly
+    import backend.config as cfg_mod
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-for-unit-test")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-4-neon")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "gemini-4-hydrogen")
+    monkeypatch.setattr(cfg_mod, "GEMINI_MAX_RETRIES", 1)
+    monkeypatch.setattr(cfg_mod, "GEMINI_RETRY_BACKOFF_SECONDS", 0.01)
+
+    called_models: list[str] = []
+
+    class _FakeInteractions:
+        def create(self, **kwargs: object) -> object:
+            model = str(kwargs["model"])
+            called_models.append(model)
+            if model == "gemini-4-neon":
+                raise RuntimeError("503 Service Unavailable: model overloaded")
+            return SimpleNamespace(status="completed", output_text='{"ok": true}')
+
+    class _FakeClient:
+        def __init__(self, **_kwargs: object) -> None:
+            self.interactions = _FakeInteractions()
+
+        def __enter__(self) -> "_FakeClient":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(cfg_mod.genai, "Client", _FakeClient)
+    inter, used_model, fell_back = call_gemini_interaction_with_retry(
+        operation="unit_test_fallback",
+        input_payload="hello",
+    )
+    assert inter.output_text == '{"ok": true}'
+    assert used_model == "gemini-4-hydrogen"
+    assert fell_back is True
+    assert called_models == ["gemini-4-neon", "gemini-4-neon", "gemini-4-hydrogen"]
+
+
 

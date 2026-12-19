@@ -15,11 +15,11 @@ Pure LLM document wrappers hallucinate banking arithmetic, miss calendar-day UCP
                          │
                          ▼
   ┌────────────────────────────────────────────────────────┐
-  │ LAYER 1 — Multimodal Extraction (google-genai SDK)     │
-  │ Model: gemini-4-hydrogen (Interactions API, store=False)│
-  │ • Classifies each PDF & extracts strict Pydantic JSON  │
-  │ • Captures page & verbatim snippet provenance          │
-  │ • Zero-retention privacy (store=False)                 │
+  │ LAYER 1 — Multimodal Extraction & Search (google-genai)│
+  │ Model: gemini-4-neon (fallback: hydrogen, 3.5-flash)   │
+  │ • Classifies 1-6 PDFs into strict Pydantic JSON        │
+  │ • HTTP 422 Non-Trade PDF Guard · store=False privacy   │
+  │ • Google Search grounding for live route & HS intel    │
   └────────────────────────────────────────────────────────┘
                          │  Strict DocumentBundle JSON
                          ▼
@@ -39,8 +39,8 @@ Pure LLM document wrappers hallucinate banking arithmetic, miss calendar-day UCP
   [Redline Workbench + Interactive Fix Simulator + Bank/CHA Draft]
 ```
 
-### Model Note (Gemini 4 Upgrade)
-Legacy `gemini-2.5-*` models are deprecated. ClearPort AI defaults to **`gemini-4-hydrogen`** via the official `google-genai >= 3.5.0` **Interactions API** (`client.interactions.create`) with native inline PDF document blocks and JSON Schema `response_format`. The model ID remains configurable via the `GEMINI_MODEL` environment variable.
+### Model Note (Gemini 4 Upgrade & Resilience)
+Legacy `gemini-2.5-*` models are deprecated. ClearPort AI defaults to **`gemini-4-neon`** via the official `google-genai >= 3.8.0` **Interactions API** (`client.interactions.create`) with native inline PDF document blocks, JSON Schema `response_format`, live Google Search grounding (`tools=[{"type": "google_search"}]`), and centralized exponential backoff retry + fallback (`gemini-4-neon` → `gemini-4-hydrogen` → `gemini-3.5-flash-lite`) in `backend/config.py`.
 
 ---
 
@@ -105,6 +105,22 @@ Runs the audit pipeline on the bundled 4-PDF Pune exporter packet (`sample_data/
   - `discrepancies`: ordered list of `Discrepancy` objects (sorted `CRITICAL` -> `HIGH` -> `MEDIUM`)
   - `amendment_email_draft`: action-grouped Bank / CHA / Forwarder amendment email ready to copy
   - `processing_ms`: integer latency
+  - `rules_checked` / `rules_passed` / `rule_evaluations`: complete 20-rule `PASS` / `FAIL` / `SKIPPED` proof trace
+
+### `GET /api/rules`
+Returns `{ "count": 20, "rules": [...] }` — single-source-of-truth declarative metadata for all 20 deterministic Layer 2 compliance predicates.
+
+### `POST /api/reaudit` & `POST /api/verify-bundle`
+Zero-LLM deterministic re-verification over an inline-edited `DocumentBundle` JSON payload (`extraction_mode="reaudit_inline"` on `/api/reaudit`), enabling closed-loop remediation (`REJECT_RISK -> CLEAR`) without re-running multimodal extraction.
+
+### `POST /api/audit/report-pdf`
+Accepts an `AuditReport` JSON body and streams an in-memory, multi-page ReportLab A4 executive compliance dossier (`application/pdf`).
+
+### `POST /api/trade-intel/route`
+Combines live Google Search grounding (`tools=[{"type": "google_search"}]`) for maritime corridor disruption alerts and backup routing with deterministic Python `Decimal` demurrage/detention/LC-penalty math and a ready-to-send buyer/bank Delay Notice Email.
+
+### `POST /api/trade-intel/advisory`
+Combines deterministic ICC Incoterms 2020 risk-transfer rules and UCP 600 Art. 28(f)(ii) 110% marine insurance calculations (`ICC-A/B/C`) with live Google Search-grounded 8-digit ITC-HS importing markets, tariffs/certifications, and Indian DGFT RoDTEP incentives.
 
 ---
 

@@ -78,7 +78,15 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
             <span class="flex-1">Pre-Audit Workbench</span>
-            <span id="rail-badge-issues" class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-red-600 text-white tabular-nums">5</span>
+            <span id="rail-badge-issues" class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/15 text-white tabular-nums">—</span>
+          </a>
+          <a href="/trade-intel" data-nav="/trade-intel" class="rail-link">
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 000 18M12 3a14.5 14.5 0 010 18" />
+            </svg>
+            <span class="flex-1 whitespace-nowrap">Trade Intelligence</span>
+            <span class="font-mono text-[9px] px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 font-semibold">LIVE</span>
           </a>
           <a href="/documents" data-nav="/documents" class="rail-link">
             <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
@@ -108,10 +116,10 @@
         <div class="rounded-md bg-white/5 border border-white/10 p-3 space-y-2 text-[11px] font-mono">
           <div class="flex items-center justify-between text-slate-400">
             <span>ACTIVE PACKET</span>
-            <span id="rail-status-pill" class="px-1.5 py-0.5 rounded bg-red-500/20 text-red-200 font-semibold">HOLD</span>
+            <span id="rail-status-pill" class="px-1.5 py-0.5 rounded bg-white/15 text-slate-200 font-semibold">SYNC</span>
           </div>
-          <p id="rail-packet-name" class="text-white font-semibold truncate">Pune 4-Trap Sample</p>
-          <p id="rail-packet-meta" class="text-slate-300 text-[10px] truncate">INNSA → NLRTM · USD 142,500</p>
+          <p id="rail-packet-name" class="text-white font-semibold truncate">Loading packet…</p>
+          <p id="rail-packet-meta" class="text-slate-300 text-[10px] truncate">Fetching manifest…</p>
           <div class="grid grid-cols-2 gap-1.5 pt-1">
             <button type="button" data-quick-scenario="trapped" class="btn-tactile min-h-[34px] rounded bg-white/10 hover:bg-white/20 text-white text-[10px] font-semibold">
               4-Trap Set
@@ -195,11 +203,14 @@
           </button>
 
           <button
-            id="topbar-print-btn"
+            id="topbar-pdf-btn"
             type="button"
             class="hidden sm:inline-flex btn-tactile min-h-[40px] px-3 py-1.5 rounded-md bg-navy hover:bg-navy-hover text-white text-xs font-semibold items-center gap-1.5"
           >
-            <span>Print Dossier</span>
+            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16" />
+            </svg>
+            <span>Download PDF Report</span>
           </button>
         </div>
       </header>
@@ -213,17 +224,20 @@
       <!-- Subtle Professional Footer -->
       <footer class="no-print border-t border-ledger bg-white px-4 sm:px-6 py-4 text-xs text-slate-600 flex flex-col sm:flex-row items-center justify-between gap-2">
         <span>ClearPort AI · Zero-Integration Export LC &amp; Indian Customs Pre-Audit</span>
-        <span class="font-mono text-[11px]">Layer 1: Gemini 4 Interactions API (store=False) · Layer 2: Deterministic Python Decimal Engine</span>
+        <span id="footer-engine-summary" class="font-mono text-[11px]">Layer 1: Gemini 4 Interactions API (store=False) · Layer 2: Deterministic Python Decimal Engine</span>
       </footer>
     </div>
   </div>
+
+  <!-- Live Toast Notification Region (429 / 503 / 422 / Re-Audit / PDF feedback) -->
+  <div id="toast-region" aria-live="polite" aria-atomic="true" class="no-print fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"></div>
 
   <!-- Mobile Navigation Drawer (Native <dialog>) -->
   <dialog id="mobile-nav-dialog" class="mobile-nav-dialog" closedby="any" aria-labelledby="mobile-nav-title">
     <div class="p-4 flex items-center justify-between border-b border-white/15">
       <div class="flex items-center gap-2.5">
         <div class="w-8 h-8 rounded bg-brass flex items-center justify-center font-display font-extrabold text-white text-xs">CP</div>
-        <h1 id="mobile-nav-title" class="font-display font-bold text-base text-white">ClearPort AI</h1>
+        <h2 id="mobile-nav-title" class="font-display font-bold text-base text-white">ClearPort AI</h2>
       </div>
       <form method="dialog">
         <button type="submit" aria-label="Close menu" class="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded border border-white/20 text-white text-lg">
@@ -234,6 +248,7 @@
     <nav aria-label="Mobile navigation" class="p-3 space-y-1 flex-1 overflow-y-auto">
       <a href="/" data-nav="/" class="rail-link">Port Overview</a>
       <a href="/workbench" data-nav="/workbench" class="rail-link">Pre-Audit Workbench</a>
+      <a href="/trade-intel" data-nav="/trade-intel" class="rail-link">Trade Intelligence (Live)</a>
       <a href="/documents" data-nav="/documents" class="rail-link">Document Vault</a>
       <a href="/rules" data-nav="/rules" class="rail-link">Rule Engine &amp; Sandbox</a>
       <a href="/api-console" data-nav="/api-console" class="rail-link">API &amp; Architecture</a>
@@ -255,7 +270,7 @@
         <circle cx="11" cy="11" r="7" />
         <path stroke-linecap="round" stroke-linejoin="round" d="M20 20l-3.5-3.5" />
       </svg>
-      <h1 id="cmd-title" class="sr-only">Command Palette</h1>
+      <h2 id="cmd-title" class="sr-only">Command Palette</h2>
       <input
         id="cmd-input"
         type="search"

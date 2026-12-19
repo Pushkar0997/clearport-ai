@@ -21,7 +21,7 @@ param(
     [string]$GeminiApiKey = $env:GEMINI_API_KEY,
 
     [Parameter(Mandatory = $false)]
-    [string]$GeminiModel = "gemini-4-hydrogen"
+    [string]$GeminiModel = "gemini-4-neon"
 )
 
 $ErrorActionPreference = "Stop"
