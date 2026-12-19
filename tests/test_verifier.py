@@ -289,10 +289,21 @@ def test_fastapi_health_and_sample_packet_endpoints(monkeypatch: pytest.MonkeyPa
     # Modular frontend CSS/JS and multi-view SPA routes must return 200 OK
     assert client.get("/styles.css").status_code == 200
     assert client.get("/app.js").status_code == 200
-    for route in ("/", "/workbench", "/trade-intel", "/documents", "/rules", "/api-console"):
+    for route in (
+        "/",
+        "/tracker",
+        "/workbench",
+        "/ports",
+        "/savings",
+        "/trade-intel",
+        "/developers",
+        "/documents",
+        "/rules",
+        "/api-console",
+    ):
         resp = client.get(route)
         assert resp.status_code == 200
-        assert "ClearPort AI" in resp.text
+        assert "ClearPort" in resp.text
 
     # Single-source-of-truth rule catalog and sample packet SHA-256 digests
     rules_resp = client.get("/api/rules")

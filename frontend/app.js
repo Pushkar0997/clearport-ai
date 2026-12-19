@@ -1,34 +1,38 @@
 /**
- * ClearPort AI — Modular 6-View Maritime Compliance Operating System (Zero Build Step)
+ * ClearPort — Enterprise Global Maritime Trade, Shipment Tracking & Compliance App
  *
  * Feature overview & use cases:
- * - History API client-side router across 6 production views:
- *   1. `/`             — Port Overview (live maritime corridor manifest & dynamic exposure)
- *   2. `/workbench`    — 3-Pane Pre-Audit Workbench (PDF upload, Live Gemini 4 extraction,
- *                        redline cards, What-If Fix Simulator, closed-loop Inline Fix &
- *                        Re-Audit via `POST /api/reaudit`, executive ReportLab PDF export
- *                        via `POST /api/audit/report-pdf`, and Bank/CHA amendment drafts)
- *   3. `/trade-intel`  — Live Google Search-grounded Route Disruption & Demurrage Calculator
- *                        (`POST /api/trade-intel/route`) + Cargo Insurance, Incoterms 2020
- *                        & 8-Digit ITC-HS Market Advisor (`POST /api/trade-intel/advisory`)
- *   4. `/documents`    — Document Vault supporting both bundled Pune sample PDFs (with
- *                        server SHA-256 digests) and live user-uploaded PDFs (ObjectURLs)
- *   5. `/rules`        — 20-Rule Deterministic Catalog & Live Boundary Sandbox (`POST /api/verify-bundle`)
- *   6. `/api-console`  — Live REST API Runner across all endpoints + copyable SDK snippets
- * - Zero fake/static metrics: every KPI, corridor label, economics panel, and preset button
- *   derives live from the active `AuditReport` and backend health state.
+ * - History API router serving a unified Buyer & Seller maritime platform grounded in the
+ *   Google Stitch ClearPort design system (crisp white #FFFFFF + cool mist #F6F9FC + deep
+ *   ocean navy #0A2540 + ocean blue #0066E5 + semantic emerald #047857):
+ *   1. `/`           — Overview (full-bleed blue-hour port hero + elevated live shipment card,
+ *                      interactive Seller/Buyer Bento, 3-step walkthrough, live computed savings)
+ *   2. `/tracker`    — End-to-End 6-Stage Shipment Lifecycle Tracker for Sellers & Buyers
+ *                      (Contract & LC -> Document Check -> Origin Port -> Ocean Transit ->
+ *                      Destination Port -> Bank Payment & Savings) with shared action checklist
+ *   3. `/workbench`  — Document Audit (PDF upload, live Gemini extraction, inline Fix & Re-Verify
+ *                      via POST /api/reaudit, inline PDF viewer, Bank-Ready PDF Report download,
+ *                      and owner-grouped Amendment Email)
+ *   4. `/ports`      — Live Ports, Route Disruptions & Demurrage Cost Calculator (POST /api/trade-intel/route)
+ *   5. `/savings`    — Visual Incoterms 2020 Risk Bar, Marine Insurance & 8-Digit HS Duty Savings
+ *                      (POST /api/trade-intel/advisory)
+ *   6. `/developers` — Discreet engineering hub (plus direct /rules, /documents, /api-console routes)
  */
 
-const HISTORY_STORAGE_KEY = "clearport_audit_history_v2";
+const HISTORY_STORAGE_KEY = "clearport_audit_history_v3";
 const FX_INR_PER_USD = 86.5;
 
 const ROUTE_TITLES = {
-  "/": "Port Overview",
-  "/workbench": "Pre-Audit Workbench",
-  "/trade-intel": "Trade Intelligence",
-  "/documents": "Document Vault",
+  "/": "Overview",
+  "/tracker": "Track Shipment",
+  "/workbench": "Document Audit",
+  "/ports": "Ports & Routes",
+  "/trade-intel": "Ports & Routes",
+  "/savings": "Cost & Insurance",
+  "/developers": "Developers & API",
   "/rules": "Rule Engine & Sandbox",
-  "/api-console": "API & Architecture",
+  "/documents": "Document Vault",
+  "/api-console": "API Console",
 };
 
 const SAMPLE_FILES = [
@@ -38,8 +42,22 @@ const SAMPLE_FILES = [
   { key: "04_Bill_of_Lading.pdf", short: "04", label: "Ocean Bill of Lading", role: "Maersk Line 3/3" },
 ];
 
+const INCOTERM_VISUAL = {
+  EXW: { sellerStages: 1, handoff: "Seller's factory gate", freight: "Buyer", insurance: "Buyer", summary: "Buyer handles export customs, loading, ocean freight, insurance, and import clearance." },
+  FCA: { sellerStages: 2, handoff: "Origin CFS / nominated carrier", freight: "Buyer", insurance: "Buyer", summary: "Seller clears Indian export customs and hands cargo to buyer's carrier; buyer pays ocean freight." },
+  FOB: { sellerStages: 3, handoff: "On board vessel at origin port", freight: "Buyer", insurance: "Buyer", summary: "Seller loads export-cleared cargo onto the vessel; risk and freight pass to buyer on board." },
+  CFR: { sellerStages: 4, handoff: "Risk on board; freight paid to destination", freight: "Seller", insurance: "Buyer", summary: "Seller pays ocean freight to destination port (B/L Freight Prepaid), while buyer insures transit." },
+  CIF: { sellerStages: 5, handoff: "Risk on board; freight & 110% marine cover by seller", freight: "Seller", insurance: "Seller (min 110%)", summary: "Seller pays ocean freight and transferable marine insurance (minimum 110% of CIF value under UCP 600)." },
+  DDP: { sellerStages: 7, handoff: "Cleared & delivered at buyer's warehouse", freight: "Seller", insurance: "Seller", summary: "Seller carries end-to-end freight, insurance, destination customs clearance, and import duties." },
+};
+
+const INITIAL_ROUTE = normalizeRoute(window.location.pathname);
+
 const state = {
-  route: normalizeRoute(window.location.pathname),
+  route: INITIAL_ROUTE,
+  role: "seller", // seller | buyer
+  trackerStage: 1, // 0..5 interactive stage in /tracker
+  devTab: INITIAL_ROUTE === "/documents" ? "documents" : INITIAL_ROUTE === "/api-console" ? "api" : "rules", // rules | documents | api
   health: {
     status: "loading",
     model: "gemini-4-neon",
@@ -53,21 +71,19 @@ const state = {
   rulesCatalog: [],
   simulatedResolvedIds: new Set(),
   selectedFiles: [],
-  uploadedPdfUrls: {}, // { filename: blobUrl } for live preview of user-uploaded PDFs
+  uploadedPdfUrls: {},
   workbenchTab: "redlines", // redlines | reaudit | pdf | matrix | proofs | email | json
   activePdfFile: "04_Bill_of_Lading.pdf",
   vaultPdfFile: "01_Letter_of_Credit.pdf",
-  ruleFilterStatus: "ALL", // ALL | FAIL | PASS | SKIPPED
-  ruleFilterCategory: "ALL",
+  ruleFilterStatus: "ALL",
   reauditDraft: null,
   reauditBusy: false,
   pdfExportBusy: false,
   sandboxReport: null,
   sandboxDraft: null,
-  intelTab: "route", // route | advisory
   routeIntelForm: {
-    origin_port: "INNSA — JNPT Mumbai",
-    destination_port: "NLRTM — Rotterdam",
+    origin_port: "Nhava Sheva (INNSA), India",
+    destination_port: "Rotterdam (NLRTM), Netherlands",
     cargo_type: "CNC Machined Alloy Steel Drive Shafts",
     container_value_inr: 12326250,
     delay_days: 5,
@@ -81,8 +97,8 @@ const state = {
   routeIntelBusy: false,
   advisoryForm: {
     cargo_type: "CNC Machined Alloy Steel Drive Shafts (Grade EN24)",
-    origin_port: "INNSA — JNPT Mumbai",
-    destination_port: "NLRTM — Rotterdam",
+    origin_port: "Nhava Sheva (INNSA), India",
+    destination_port: "Rotterdam (NLRTM), Netherlands",
     shipment_value_usd: 142500,
     incoterm: "CIF",
     hs_code: "8483.10.99",
@@ -91,9 +107,9 @@ const state = {
   advisoryBusy: false,
   apiConsoleResult: null,
   apiConsoleBusy: false,
-  apiSnippetLang: "curl", // curl | powershell | python
+  apiSnippetLang: "curl",
   history: loadHistory(),
-  runSnapshots: new Map(), // in-memory restore for runs from this session
+  runSnapshots: new Map(),
   isBusy: false,
   busyLabel: "",
   errorMsg: null,
@@ -101,7 +117,7 @@ const state = {
 };
 
 // ---------------------------------------------------------------------------
-// Core Formatting, Sanitization & Toast Utilities
+// Core Formatting, Sanitization & Security Helpers
 // ---------------------------------------------------------------------------
 
 function normalizeRoute(path) {
@@ -118,17 +134,44 @@ function escapeHtml(val) {
     .replace(/'/g, "&#39;");
 }
 
+function safeHttpUrl(raw) {
+  try {
+    const parsed = new URL(String(raw || "").trim());
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;
+  } catch {
+    // Reject malformed or non-HTTP(S) URIs (javascript:, data:).
+  }
+  return null;
+}
+
 function fmtMoney(amount, currency = "USD") {
   const num = Number(amount || 0);
-  return `${currency}\u00A0${num.toLocaleString("en-US", {
+  const safeCcy = String(currency || "USD").replace(/[^A-Za-z0-9]/g, "") || "USD";
+  const symbol = safeCcy === "USD" ? "$" : `${safeCcy}\u00A0`;
+  return `${symbol}${num.toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
 }
 
+function fmtMoneyWhole(amount, currency = "USD") {
+  const num = Math.round(Number(amount || 0));
+  const safeCcy = String(currency || "USD").replace(/[^A-Za-z0-9]/g, "") || "USD";
+  const symbol = safeCcy === "USD" ? "$" : `${safeCcy}\u00A0`;
+  return `${symbol}${num.toLocaleString("en-US")}`;
+}
+
 function fmtInr(amount) {
   const num = Number(amount || 0);
-  return `INR\u00A0${num.toLocaleString("en-IN", {
+  return `₹${num.toLocaleString("en-IN", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  })}`;
+}
+
+function fmtInrExact(amount) {
+  const num = Number(amount || 0);
+  return `₹${num.toLocaleString("en-IN", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -136,10 +179,7 @@ function fmtInr(amount) {
 
 function todayIsoDate() {
   const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
 function announce(msg) {
@@ -154,7 +194,7 @@ function showToast(message, tone = "info") {
     success: "bg-emerald-900 text-white border-emerald-500/60",
     warn: "bg-amber-900 text-amber-50 border-amber-400/60",
     error: "bg-red-900 text-white border-red-400/60",
-    info: "bg-harbor text-white border-amber-400/40",
+    info: "bg-ocean-navy text-white border-sky-400/40",
   };
   const card = document.createElement("div");
   card.setAttribute("role", tone === "error" ? "alert" : "status");
@@ -163,25 +203,11 @@ function showToast(message, tone = "info") {
     <span class="leading-snug">${escapeHtml(message)}</span>
     <button type="button" aria-label="Dismiss notification" class="shrink-0 min-w-[28px] min-h-[28px] -mr-1 -mt-0.5 rounded hover:bg-white/15 font-bold text-sm inline-flex items-center justify-center">&times;</button>
   `;
-  const remove = () => {
-    if (card.parentNode) card.parentNode.removeChild(card);
-  };
+  const remove = () => { if (card.parentNode) card.parentNode.removeChild(card); };
   card.querySelector("button")?.addEventListener("click", remove);
   region.appendChild(card);
-  while (region.children.length > 4) region.removeChild(region.firstChild);
-  setTimeout(remove, tone === "error" ? 9000 : 5500);
-}
-
-function safeHttpUrl(raw) {
-  try {
-    const parsed = new URL(String(raw || "").trim());
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      return parsed.href;
-    }
-  } catch {
-    // Reject malformed or non-HTTP(S) URIs (e.g., javascript:, data:).
-  }
-  return null;
+  while (region.children.length > 2) region.removeChild(region.firstChild);
+  setTimeout(remove, tone === "error" ? 9000 : 5000);
 }
 
 function normalizeErrorDetail(detail) {
@@ -201,28 +227,20 @@ function normalizeErrorDetail(detail) {
       .filter(Boolean)
       .join("; ");
   }
-  if (typeof detail === "object") {
-    return detail.message || detail.detail || JSON.stringify(detail);
-  }
+  if (typeof detail === "object") return detail.message || detail.detail || JSON.stringify(detail);
   return String(detail);
 }
 
 function formatApiError(status, detail, fallback) {
   const cleanDetail = normalizeErrorDetail(detail);
-  if (status === 422) {
-    return cleanDetail || fallback || "Validation failed (HTTP 422). Please check the entered fields.";
-  }
-  if (status === 429) {
-    return cleanDetail || "Gemini API rate limit or spend cap reached (HTTP 429). Check aistudio.google.com/spend or retry shortly.";
-  }
-  if (status === 503) {
-    return cleanDetail || "Gemini model is temporarily overloaded or not configured (HTTP 503). Please retry in a few seconds.";
-  }
+  if (status === 422) return cleanDetail || fallback || "Please check the entered fields and try again.";
+  if (status === 429) return cleanDetail || "Rate limit or spend cap reached. Please retry shortly.";
+  if (status === 503) return cleanDetail || "Live AI service is briefly busy. Please retry in a few seconds.";
   return cleanDetail || fallback || `Request failed (HTTP ${status})`;
 }
 
 // ---------------------------------------------------------------------------
-// Dynamic Corridor, Party & Uploaded PDF Helpers (Zero Hardcoded Labels)
+// Dynamic Corridor, Party & PDF Helpers
 // ---------------------------------------------------------------------------
 
 function extractPortCode(portText, fallback) {
@@ -238,13 +256,13 @@ function extractPortCode(portText, fallback) {
 function shortPortName(portText, fallback) {
   if (!portText) return fallback;
   const base = portText.split("(")[0].split(",")[0].split("—")[0].trim();
-  return (base || fallback).slice(0, 16);
+  return (base || fallback).slice(0, 18);
 }
 
 function shortOrgName(orgText, fallback) {
   if (!orgText) return fallback;
   const head = orgText.split(",")[0].trim();
-  return head.length > 26 ? `${head.slice(0, 25)}…` : head;
+  return head.length > 30 ? `${head.slice(0, 29)}…` : head;
 }
 
 function extractIncotermCode(raw) {
@@ -256,13 +274,17 @@ function deriveCorridor(report) {
   const b = report?.extracted_bundle || {};
   const lc = b.letter_of_credit;
   const inv = b.commercial_invoice;
+  const pl = b.packing_list;
   const bl = b.bill_of_lading;
-  const originRaw = lc?.port_of_loading || bl?.port_of_loading || "Origin Port";
-  const destRaw = lc?.port_of_discharge || bl?.port_of_discharge || "Destination Port";
+  const originRaw = lc?.port_of_loading || bl?.port_of_loading || "Nhava Sheva (INNSA), India";
+  const destRaw = lc?.port_of_discharge || bl?.port_of_discharge || "Rotterdam (NLRTM), Netherlands";
   const originCode = extractPortCode(originRaw, "POL");
   const destCode = extractPortCode(destRaw, "POD");
-  const isSuezLane = /(INNSA|INMUN|INMAA|JNPT|NHAVA|MUNDRA)/i.test(originRaw) &&
+  const isSuezLane =
+    /(INNSA|INMUN|INMAA|JNPT|NHAVA|MUNDRA)/i.test(originRaw) &&
     /(NLRTM|DEHAM|BEANR|ROTTERDAM|HAMBURG|ANTWERP|EUROPE|UK|FELIXSTOWE)/i.test(destRaw);
+  const blNo = bl?.bl_number || "Pending B/L";
+  const carrier = /MAEU/i.test(blNo) ? "Maersk Line" : bl?.vessel_voyage || "Ocean Carrier";
   return {
     originRaw,
     destRaw,
@@ -270,27 +292,36 @@ function deriveCorridor(report) {
     destCode,
     originShort: shortPortName(originRaw, originCode),
     destShort: shortPortName(destRaw, destCode),
-    midpointLabel: isSuezLane ? "SUEZ" : "TRANSIT",
+    midpointLabel: isSuezLane ? "Suez Canal" : "Ocean Transit",
     beneficiaryShort: shortOrgName(lc?.beneficiary, state.packetMeta?.exporter || "Exporter"),
-    applicantShort: shortOrgName(lc?.applicant, state.packetMeta?.importer || "Consignee"),
+    applicantShort: shortOrgName(lc?.applicant, state.packetMeta?.importer || "Importer"),
+    issuingBank: shortOrgName(lc?.issuing_bank, "Issuing Bank"),
     lcNumber: lc?.lc_number || inv?.lc_number_ref || "N/A",
+    invoiceNumber: inv?.invoice_number || "N/A",
+    blNumber: blNo,
+    carrier,
+    vesselVoyage: bl?.vessel_voyage || "Scheduled Container Vessel",
+    packages: pl?.total_packages ?? bl?.total_packages ?? 0,
+    grossWeightKg: Number(pl?.gross_weight_kg ?? bl?.gross_weight_kg ?? 0),
     currency: lc?.currency || inv?.currency || "USD",
     amount: Number(inv?.total_amount ?? lc?.max_amount ?? 0),
     lcMaxAmount: Number(lc?.max_amount ?? inv?.total_amount ?? 0),
     tolerancePct: Number(lc?.tolerance_pct ?? 0),
     hsCode: lc?.hs_code || inv?.hs_code || "8483.10.99",
+    incotermRaw: lc?.incoterm || inv?.incoterm || "CIF Rotterdam",
     incotermCode: extractIncotermCode(lc?.incoterm || inv?.incoterm),
-    cargoType: lc?.goods_description || inv?.goods_description || "Export Consignment",
+    cargoType: lc?.goods_description || inv?.goods_description || "Export Container Cargo",
+    latestShipDate: lc?.latest_shipment_date || "—",
+    blShipDate: bl?.shipped_on_board_date || "—",
+    expiryDate: lc?.expiry_date || "—",
+    freightTerms: bl?.freight_terms || "—",
+    rodtepPresent: Boolean(inv?.rodtep_declaration_present),
   };
 }
 
 function revokeUploadedPdfUrls() {
   for (const url of Object.values(state.uploadedPdfUrls)) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {
-      // Ignore cleanup errors cleanly.
-    }
+    try { URL.revokeObjectURL(url); } catch { /* ignore */ }
   }
   state.uploadedPdfUrls = {};
 }
@@ -298,9 +329,7 @@ function revokeUploadedPdfUrls() {
 function registerUploadedPdfUrls(files) {
   revokeUploadedPdfUrls();
   const map = {};
-  for (const f of files || []) {
-    map[f.name] = URL.createObjectURL(f);
-  }
+  for (const f of files || []) map[f.name] = URL.createObjectURL(f);
   state.uploadedPdfUrls = map;
 }
 
@@ -347,17 +376,16 @@ function syncTradeIntelFromActiveReport({ silent = false } = {}) {
     incoterm: c.incotermCode,
     hs_code: c.hsCode,
   };
-  // Clear prior shipment's live search outputs so stale alerts never display under a new shipment.
   state.routeIntelResult = null;
   state.advisoryResult = null;
   if (!silent) {
-    showToast(`Synced route & advisory inputs from LC ${c.lcNumber}.`, "info");
+    showToast(`Synced route & cost inputs from shipment ${c.lcNumber}.`, "info");
     render();
   }
 }
 
 // ---------------------------------------------------------------------------
-// Local Audit Run History & In-Session Snapshot Restore
+// Audit Run History & Restorable In-Session Snapshots
 // ---------------------------------------------------------------------------
 
 function loadHistory() {
@@ -387,20 +415,15 @@ function pushHistory(label, report, packetMeta) {
     report: JSON.parse(JSON.stringify(report)),
     packetMeta: packetMeta ? JSON.parse(JSON.stringify(packetMeta)) : null,
   });
-  // Deduplicate matching (label, status, discrepancy_count) entries and prune stale snapshots.
   const deduped = state.history.filter(
     (h) => !(h.label === label && h.status === report.status && h.discrepancy_count === report.discrepancy_count)
   );
   state.history = [entry, ...deduped].slice(0, 6);
-  const retainedIds = new Set(state.history.map((h) => h.id));
+  const retained = new Set(state.history.map((h) => h.id));
   for (const snapId of state.runSnapshots.keys()) {
-    if (!retainedIds.has(snapId)) state.runSnapshots.delete(snapId);
+    if (!retained.has(snapId)) state.runSnapshots.delete(snapId);
   }
-  try {
-    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(state.history));
-  } catch {
-    // Ignore storage quota restrictions cleanly.
-  }
+  try { localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(state.history)); } catch { /* ignore */ }
 }
 
 function restoreRunSnapshot(runId) {
@@ -416,15 +439,16 @@ function restoreRunSnapshot(runId) {
   syncTradeIntelFromActiveReport({ silent: true });
   syncChrome();
   render();
-  if (!isSample && !Object.keys(state.uploadedPdfUrls).length) {
-    showToast("Restored uploaded audit data (re-upload PDFs to preview pages inline).", "info");
-  } else {
-    showToast("Restored audit snapshot.", "info");
-  }
+  showToast(
+    !isSample && !Object.keys(state.uploadedPdfUrls).length
+      ? "Restored audit summary (re-upload PDFs to view pages inline)."
+      : "Restored previous audit snapshot.",
+    "info"
+  );
 }
 
 // ---------------------------------------------------------------------------
-// Derived Compliance & What-If Simulation Metrics
+// Derived Compliance, Demurrage & Savings Metrics
 // ---------------------------------------------------------------------------
 
 function getEffectiveMetrics() {
@@ -443,16 +467,16 @@ function getEffectiveMetrics() {
   }
   const riskScore = Math.min(100, rawRisk);
   let status = "CLEAR";
-  let delayRisk = "LOW RISK — Ready for clean UCP 600 bank presentation & ICEGATE filing";
-  let delayWindowShort = "0 Days";
+  let delayRisk = "Ready for clean bank presentation and customs clearance.";
+  let delayWindowShort = "0 days";
   if (breakdown.CRITICAL > 0 || breakdown.HIGH >= 3) {
     status = "REJECT_RISK";
-    delayRisk = "HIGH REJECTION RISK (7–14 business days delay + demurrage & SWIFT MT707 charges)";
-    delayWindowShort = "7–14 Days";
+    delayRisk = "Likely bank hold (7–14 business days delay plus port demurrage and amendment charges).";
+    delayWindowShort = "7–14 days";
   } else if (breakdown.HIGH > 0 || breakdown.MEDIUM > 0) {
     status = "WARNING";
-    delayRisk = "MODERATE SCRUTINY RISK (2–5 business days bank query / ICEGATE hold)";
-    delayWindowShort = "2–5 Days";
+    delayRisk = "Moderate scrutiny risk (2–5 business days bank query or customs clarification).";
+    delayWindowShort = "2–5 days";
   }
 
   let bankFee = Number(r.financial_exposure?.estimated_bank_discrepancy_fee_usd || 0);
@@ -473,21 +497,19 @@ function getEffectiveMetrics() {
     const invNo = r.extracted_bundle?.commercial_invoice?.invoice_number || "N/A";
     if (active.length === 0) {
       emailDraft =
-        `[SIMULATION PREVIEW — ALL ${r.discrepancy_count} ISSUES RESOLVED]\n\n` +
         `Subject: READY FOR BANK PRESENTATION — LC ${lcNo} / Invoice ${invNo}\n\n` +
-        `All previously flagged UCP 600 / ISBP 821 / ICEGATE discrepancies are resolved in this preview.\n` +
-        `Use the Fix & Re-Audit tab (POST /api/reaudit) or upload corrected PDFs to generate a certified CLEAR report.`;
+        `All previously flagged document discrepancies are resolved in this preview.\n` +
+        `Save your changes in Fix & Re-Verify or upload the updated PDFs to generate a certified clear report.`;
     } else {
       const lines = active.map(
         (d, i) =>
           `${i + 1}. [${d.severity}] ${d.title} (${d.rule_ref})\n` +
-          `   • Owner   : ${d.action_owner}\n` +
-          `   • Expected: ${d.expected_value}\n` +
-          `   • Found   : ${d.found_value}\n` +
-          `   • Action  : ${d.recommended_fix}`
+          `   Owner   : ${d.action_owner}\n` +
+          `   Expected: ${d.expected_value}\n` +
+          `   Found   : ${d.found_value}\n` +
+          `   Action  : ${d.recommended_fix}`
       );
       emailDraft =
-        `[SIMULATION PREVIEW — ${resolved.size} OF ${r.discrepancy_count} ISSUE(S) RESOLVED]\n\n` +
         `Subject: REMAINING CORRECTIONS — LC ${lcNo} / Invoice ${invNo}\n\n` +
         lines.join("\n\n");
     }
@@ -508,8 +530,127 @@ function getEffectiveMetrics() {
   };
 }
 
+function computeClientDemurrage(form) {
+  const days = Math.max(0, Number(form.delay_days || 0));
+  const dem = Number(form.daily_demurrage_inr || 0) * days;
+  const det = Number(form.daily_detention_inr || 0) * days;
+  const pen = Number(form.container_value_inr || 0) * (Number(form.lc_penalty_pct_per_week || 0) / 100) * (days / 7);
+  const totalInr = dem + det + pen;
+  return { demurrageInr: dem, detentionInr: det, penaltyInr: pen, totalInr, totalUsd: totalInr / FX_INR_PER_USD };
+}
+
+function buildLifecycleStages(report, eff, c) {
+  const docsClean = eff && eff.status === "CLEAR";
+  const hasOriginHold = eff?.active.some((d) => ["UCP-006A", "UCP-006B", "UCP-006C", "UCP-006D", "IND-001", "IND-002"].includes(d.id));
+  const hasDestHold = eff?.active.some((d) => ["UCP-007B", "UCP-007D", "UCP-007E"].includes(d.id));
+  const routeRisk = state.routeIntelResult?.overall_risk_level;
+  return [
+    {
+      key: "contract",
+      short: "Contract & LC",
+      title: "1. Contract & Letter of Credit Terms",
+      state: report?.extracted_bundle?.letter_of_credit ? "done" : "hold",
+      badge: report?.extracted_bundle?.letter_of_credit ? "Verified" : "Missing LC",
+      summary: `Irrevocable LC ${c.lcNumber} issued by ${c.issuingBank} for ${fmtMoney(c.lcMaxAmount, c.currency)} (±${c.tolerancePct}%) under ${c.incotermRaw}.`,
+      metrics: [
+        ["Latest Shipment", c.latestShipDate],
+        ["LC Expiry", c.expiryDate],
+        ["Trade Term", c.incotermRaw],
+      ],
+      ctaLabel: "Review LC Terms",
+      ctaAction: () => { state.workbenchTab = "matrix"; setRoute("/workbench"); },
+    },
+    {
+      key: "docs",
+      short: "Docs Check",
+      title: "2. Pre-Shipment Document Verification",
+      state: docsClean ? "done" : "hold",
+      badge: docsClean ? "Cleared" : `${eff?.active.length || 0} Issue(s)`,
+      summary: docsClean
+        ? `All ${report?.rules_passed || 20} banking and Indian Customs rules passed with zero bank discrepancy exposure.`
+        : `${eff?.active.length || 0} document mismatch(es) detected before bank submission, putting ${fmtMoney(eff?.totalExposure || 0, "USD")} directly at risk.`,
+      metrics: [
+        ["Checks Passed", `${report?.rules_passed ?? 0} of ${report?.rules_checked ?? 20}`],
+        ["Bank Fees at Risk", fmtMoney(eff?.bankFee || 0, "USD")],
+        ["RoDTEP at Risk", fmtMoney(eff?.rodtepRisk || 0, "USD")],
+      ],
+      ctaLabel: docsClean ? "Download PDF Report" : "Fix Issues Inline",
+      ctaAction: () => {
+        if (docsClean) downloadAuditPdfReport();
+        else { state.workbenchTab = "reaudit"; setRoute("/workbench"); }
+      },
+    },
+    {
+      key: "origin",
+      short: "Origin Port",
+      title: `3. Origin Port & Customs (${c.originShort})`,
+      state: docsClean ? "done" : hasOriginHold ? "warn" : "active",
+      badge: docsClean ? "Ready for Gate-In" : hasOriginHold ? "Customs Hold Risk" : "Scheduled",
+      summary: hasOriginHold
+        ? `Resolve weight parity (${c.grossWeightKg} kg), HS code alignment (${c.hsCode}), and RoDTEP claim before ICEGATE Shipping Bill gate-in at ${c.originRaw}.`
+        : `Cargo (${c.packages} packages, ${c.grossWeightKg} kg) and Indian Customs HS ${c.hsCode} are aligned for smooth gate-in at ${c.originRaw}.`,
+      metrics: [
+        ["Origin Gateway", `${c.originShort} (${c.originCode})`],
+        ["Package Tally", `${c.packages} packages`],
+        ["RoDTEP Declaration", c.rodtepPresent ? "Included" : "Missing"],
+      ],
+      ctaLabel: "Inspect Origin Docs",
+      ctaAction: () => { state.workbenchTab = "pdf"; state.activePdfFile = "03_Packing_List.pdf"; setRoute("/workbench"); },
+    },
+    {
+      key: "transit",
+      short: "Ocean Transit",
+      title: `4. Ocean Transit & Live Route (${c.midpointLabel})`,
+      state: docsClean ? "active" : "upcoming",
+      badge: routeRisk ? `${routeRisk} Route Risk` : docsClean ? "In Transit" : "Awaiting Docs",
+      summary: state.routeIntelResult
+        ? state.routeIntelResult.executive_summary
+        : `Carrier ${c.carrier} on lane ${c.originCode} to ${c.destCode} via ${c.midpointLabel}. Run a live web check to see current Red Sea/Suez transit advisories and port wait times.`,
+      metrics: [
+        ["Carrier", c.carrier],
+        ["B/L On-Board Date", c.blShipDate],
+        ["Live Route Alerts", state.routeIntelResult ? `${state.routeIntelResult.disruption_alerts.length} active` : "Not checked yet"],
+      ],
+      ctaLabel: "Check Live Ports & Routes",
+      ctaAction: () => setRoute("/ports"),
+    },
+    {
+      key: "dest",
+      short: c.destShort,
+      title: `5. Destination Port & Customs (${c.destShort})`,
+      state: hasDestHold ? "warn" : "upcoming",
+      badge: hasDestHold ? "B/L Terms Mismatch" : "Pre-Arrival Ready",
+      summary: `Destination discharge at ${c.destRaw} under ${c.incotermRaw} (${c.freightTerms}). Verify clean on-board B/L status, destination certifications, and 110% marine cover prior to arrival.`,
+      metrics: [
+        ["Destination Port", `${c.destShort} (${c.destCode})`],
+        ["Freight Terms", c.freightTerms],
+        ["HS Code", c.hsCode],
+      ],
+      ctaLabel: "Check Insurance & Duties",
+      ctaAction: () => setRoute("/savings"),
+    },
+    {
+      key: "payment",
+      short: "Bank Release",
+      title: "6. Clean Bank Payment & Cost Savings",
+      state: docsClean ? "done" : "upcoming",
+      badge: docsClean ? "Bankable" : "Pending Fixes",
+      summary: docsClean
+        ? `Present clean documents to ${c.issuingBank} on or before ${report?.presentation_deadline || c.expiryDate} to collect ${fmtMoney(c.amount, c.currency)} with zero discrepancy deductions.`
+        : `Fixing all active discrepancies before presentation protects ${fmtMoney(eff?.totalExposure || 0, "USD")} in bank fees & duty remission and prevents costly buyer demurrage.`,
+      metrics: [
+        ["Presentation Cutoff", report?.presentation_deadline || "—"],
+        ["Invoice Value", fmtMoney(c.amount, c.currency)],
+        ["Direct Savings Found", fmtMoney(eff?.totalExposure || 0, "USD")],
+      ],
+      ctaLabel: "Download Compliance PDF",
+      ctaAction: () => downloadAuditPdfReport(),
+    },
+  ];
+}
+
 // ---------------------------------------------------------------------------
-// Bundle Inline Editor Draft Helpers (Shared by Fix & Re-Audit + Rule Sandbox)
+// Inline Bundle Edit Draft Helpers (Shared by Fix & Re-Verify + Rule Sandbox)
 // ---------------------------------------------------------------------------
 
 function initBundleEditDraft(bundle, useSampleDate = true) {
@@ -608,21 +749,6 @@ function computeOverdrawEdgeAmount(d) {
   return Number((maxAmt * (1 + tol / 100) + 0.01).toFixed(2));
 }
 
-function computeClientDemurrage(form) {
-  const days = Math.max(0, Number(form.delay_days || 0));
-  const dem = Number(form.daily_demurrage_inr || 0) * days;
-  const det = Number(form.daily_detention_inr || 0) * days;
-  const pen = Number(form.container_value_inr || 0) * (Number(form.lc_penalty_pct_per_week || 0) / 100) * (days / 7);
-  const totalInr = dem + det + pen;
-  return {
-    demurrageInr: dem,
-    detentionInr: det,
-    penaltyInr: pen,
-    totalInr,
-    totalUsd: totalInr / FX_INR_PER_USD,
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Backend API Actions
 // ---------------------------------------------------------------------------
@@ -644,11 +770,8 @@ async function fetchRulesCatalog() {
     if (!res.ok) return;
     const data = await res.json();
     state.rulesCatalog = data.rules || [];
-    syncChrome();
-    if (state.route === "/rules") render();
-  } catch {
-    // Non-fatal fallback: rules remain visible from report evaluations.
-  }
+    if (isDeveloperRoute(state.route)) render();
+  } catch { /* non-fatal */ }
 }
 
 async function loadSamplePacket(scenario = "trapped", { liveGemini = false, navigateTo = null } = {}) {
@@ -656,14 +779,11 @@ async function loadSamplePacket(scenario = "trapped", { liveGemini = false, navi
   const controller = new AbortController();
   state.abortController = controller;
   state.isBusy = true;
-  state.busyLabel = liveGemini
-    ? `Extracting 4 PDFs live via ${state.health.model || "Gemini 4"}…`
-    : `Loading ${scenario} export packet…`;
+  state.busyLabel = liveGemini ? "Reading all 4 shipping PDFs with live AI…" : "Loading shipment documents…";
   state.errorMsg = null;
   state.simulatedResolvedIds.clear();
   if (navigateTo) setRoute(navigateTo, { skipRender: true });
   render();
-  announce(state.busyLabel);
 
   try {
     const url = `/api/sample-packet?scenario=${encodeURIComponent(scenario)}${liveGemini ? "&live_gemini=true" : ""}`;
@@ -687,23 +807,23 @@ async function loadSamplePacket(scenario = "trapped", { liveGemini = false, navi
     syncTradeIntelFromActiveReport({ silent: true });
     pushHistory(
       scenario === "clean"
-        ? "Pune Clean Reference"
+        ? "Compliant Sample Shipment"
         : liveGemini
-        ? `Live ${payload.audit_report.model_used}`
-        : "Pune 4-Trap Sample",
+        ? "Live AI PDF Extraction"
+        : "Pune → Rotterdam Sample",
       payload.audit_report,
       payload.packet_metadata
     );
     if (liveGemini) {
       showToast(
-        `Live ${payload.audit_report.model_used} audit complete (${payload.audit_report.processing_ms} ms): ${payload.audit_report.discrepancy_count} discrepancies caught.`,
+        `Live document scan complete (${(payload.audit_report.processing_ms / 1000).toFixed(1)}s): ${payload.audit_report.discrepancy_count} issues caught.`,
         "success"
       );
     }
-    announce(`Audit complete: ${payload.audit_report.discrepancy_count} discrepancies found`);
+    announce(`Audit loaded: ${payload.audit_report.discrepancy_count} issues found`);
   } catch (err) {
     if (err.name !== "AbortError" && state.abortController === controller) {
-      state.errorMsg = err.message || "Failed to load export packet.";
+      state.errorMsg = err.message || "Could not load shipment packet.";
     }
   } finally {
     if (state.abortController === controller) {
@@ -721,23 +841,17 @@ async function runUploadedAudit() {
   const controller = new AbortController();
   state.abortController = controller;
   state.isBusy = true;
-  state.busyLabel = `Running ${state.health.model || "Gemini 4"} multimodal extraction on ${state.selectedFiles.length} PDF(s)…`;
+  state.busyLabel = `Scanning ${state.selectedFiles.length} uploaded PDF(s) and verifying compliance rules…`;
   state.errorMsg = null;
   state.simulatedResolvedIds.clear();
   render();
 
   const filesCopy = [...state.selectedFiles];
   const formData = new FormData();
-  for (const file of filesCopy) {
-    formData.append("files", file, file.name);
-  }
+  for (const file of filesCopy) formData.append("files", file, file.name);
 
   try {
-    const res = await fetch("/api/audit", {
-      method: "POST",
-      body: formData,
-      signal: controller.signal,
-    });
+    const res = await fetch("/api/audit", { method: "POST", body: formData, signal: controller.signal });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       const fallbackMsg =
@@ -755,13 +869,13 @@ async function runUploadedAudit() {
     const c = deriveCorridor(report);
     state.packetMeta = {
       scenario: "uploaded",
-      exporter: report.extracted_bundle?.letter_of_credit?.beneficiary || "Uploaded Bundle",
+      exporter: report.extracted_bundle?.letter_of_credit?.beneficiary || "Uploaded Shipment",
       importer: report.extracted_bundle?.letter_of_credit?.applicant || "Consignee",
       issuing_bank: report.extracted_bundle?.letter_of_credit?.issuing_bank || "Issuing Bank",
       corridor: `${c.originRaw} -> ${c.destRaw}`,
       files: filesCopy.map((f) => f.name),
       download_urls: {},
-      description: `Custom multi-PDF upload audited live via ${report.model_used} + deterministic Python engine.`,
+      description: "Custom shipment documents audited live.",
       document_digests: [],
     };
     state.activePdfFile = filesCopy[0].name;
@@ -770,15 +884,16 @@ async function runUploadedAudit() {
     state.sandboxDraft = initBundleEditDraft(report.extracted_bundle, false);
     state.sandboxReport = report;
     syncTradeIntelFromActiveReport({ silent: true });
-    pushHistory(`Upload (${filesCopy.length} PDFs)`, report, state.packetMeta);
+    pushHistory(`Uploaded (${filesCopy.length} PDFs)`, report, state.packetMeta);
     showToast(
-      `Live ${report.model_used} audit finished (${report.processing_ms} ms): ${report.status} · ${report.discrepancy_count} issue(s).`,
+      report.status === "CLEAR"
+        ? `Documents cleared with zero discrepancies (${(report.processing_ms / 1000).toFixed(1)}s).`
+        : `Audit complete: ${report.discrepancy_count} issue(s) to resolve before shipping.`,
       report.status === "CLEAR" ? "success" : "info"
     );
-    announce(`Custom upload audited: ${report.discrepancy_count} issues`);
   } catch (err) {
     if (err.name !== "AbortError" && state.abortController === controller) {
-      state.errorMsg = err.message || "Failed to audit uploaded PDFs.";
+      state.errorMsg = err.message || "Could not audit uploaded PDFs.";
     }
   } finally {
     if (state.abortController === controller) {
@@ -802,37 +917,34 @@ async function runClosedLoopReaudit(draftToSubmit = null, { switchToRedlines = t
     const res = await fetch("/api/reaudit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        extracted_bundle: mutated,
-        audit_date: d.audit_date,
-      }),
+      body: JSON.stringify({ extracted_bundle: mutated, audit_date: d.audit_date }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      const msg = formatApiError(res.status, err.detail, `Re-audit failed (HTTP ${res.status})`);
+      const msg = formatApiError(res.status, err.detail, `Re-verification failed (HTTP ${res.status})`);
       showToast(msg, "error");
       throw new Error(msg);
     }
     const updated = await res.json();
     state.report = updated;
     state.simulatedResolvedIds.clear();
-    state.reauditDraft = initBundleEditDraft(updated.extracted_bundle, state.packetMeta?.scenario !== "uploaded");
+    const isSample = state.packetMeta?.scenario !== "uploaded";
+    state.reauditDraft = initBundleEditDraft(updated.extracted_bundle, isSample);
     state.reauditDraft.audit_date = d.audit_date;
-    state.sandboxDraft = initBundleEditDraft(updated.extracted_bundle, state.packetMeta?.scenario !== "uploaded");
+    state.sandboxDraft = initBundleEditDraft(updated.extracted_bundle, isSample);
     state.sandboxDraft.audit_date = d.audit_date;
     state.sandboxReport = updated;
     syncTradeIntelFromActiveReport({ silent: true });
-    pushHistory(`Re-Audit (${updated.status})`, updated, state.packetMeta);
+    pushHistory(updated.status === "CLEAR" ? "Updated & Cleared" : `Updated (${updated.discrepancy_count} left)`, updated, state.packetMeta);
     if (switchToRedlines) state.workbenchTab = "redlines";
     showToast(
       updated.status === "CLEAR"
-        ? `Re-Verified CLEAR: 0 discrepancies · ${fmtMoney(0, "USD")} exposure.`
-        : `Re-Verified ${updated.status}: ${updated.discrepancy_count} discrepancy item(s) remaining.`,
+        ? "All discrepancies resolved — shipment documents are bank-ready."
+        : `Re-verified: ${updated.discrepancy_count} issue(s) still need attention.`,
       updated.status === "CLEAR" ? "success" : "info"
     );
-    announce(`Re-audit complete: ${updated.status}`);
   } catch (err) {
-    state.errorMsg = err.message || "Closed-loop re-audit failed.";
+    state.errorMsg = err.message || "Could not re-verify updated fields.";
   } finally {
     state.reauditBusy = false;
     syncChrome();
@@ -843,9 +955,7 @@ async function runClosedLoopReaudit(draftToSubmit = null, { switchToRedlines = t
 async function downloadAuditPdfReport() {
   if (!state.report || state.pdfExportBusy) return;
   state.pdfExportBusy = true;
-  syncChrome();
   render();
-
   try {
     const res = await fetch("/api/audit/report-pdf", {
       method: "POST",
@@ -859,20 +969,18 @@ async function downloadAuditPdfReport() {
       throw new Error(msg);
     }
     const blob = await res.blob();
-    const lcNo = state.report.extracted_bundle?.letter_of_credit?.lc_number || "EXPORT-PACKET";
-    const safeLc = lcNo.replace(/[^A-Za-z0-9._-]/g, "_");
+    const lcNo = (state.report.extracted_bundle?.letter_of_credit?.lc_number || "EXPORT-PACKET").replace(/[^A-Za-z0-9._-]/g, "_");
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `ClearPort-PreAudit-${safeLc}.pdf`;
+    a.download = `ClearPort-PreAudit-${lcNo}.pdf`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    showToast(`Downloaded ClearPort-PreAudit-${safeLc}.pdf (${(blob.size / 1024).toFixed(1)} KB).`, "success");
+    showToast(`Downloaded ClearPort-PreAudit-${lcNo}.pdf (${(blob.size / 1024).toFixed(1)} KB).`, "success");
   } catch (err) {
-    state.errorMsg = err.message || "Could not generate compliance PDF report.";
+    state.errorMsg = err.message || "Could not generate compliance PDF.";
   } finally {
     state.pdfExportBusy = false;
-    syncChrome();
     render();
   }
 }
@@ -889,17 +997,14 @@ async function runRouteIntelligence() {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      const msg = formatApiError(res.status, err.detail, `Route intelligence failed (HTTP ${res.status})`);
+      const msg = formatApiError(res.status, err.detail, `Route check failed (HTTP ${res.status})`);
       showToast(msg, res.status === 429 || res.status === 503 ? "warn" : "error");
       throw new Error(msg);
     }
     state.routeIntelResult = await res.json();
-    showToast(
-      `Live route intel grounded via ${state.routeIntelResult.model_used} (${state.routeIntelResult.sources.length} citations).`,
-      "success"
-    );
+    showToast(`Live port & route intelligence updated (${state.routeIntelResult.sources.length} verified sources).`, "success");
   } catch (err) {
-    state.errorMsg = err.message || "Route intelligence request failed.";
+    state.errorMsg = err.message || "Live route intelligence failed.";
   } finally {
     state.routeIntelBusy = false;
     render();
@@ -918,17 +1023,14 @@ async function runTradeAdvisory() {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      const msg = formatApiError(res.status, err.detail, `Trade advisory failed (HTTP ${res.status})`);
+      const msg = formatApiError(res.status, err.detail, `Advisory check failed (HTTP ${res.status})`);
       showToast(msg, res.status === 429 || res.status === 503 ? "warn" : "error");
       throw new Error(msg);
     }
     state.advisoryResult = await res.json();
-    showToast(
-      `Insurance & HS ${state.advisoryResult.hs_market.normalized_8digit} advisory grounded (${state.advisoryResult.sources.length} citations).`,
-      "success"
-    );
+    showToast(`Insurance & HS ${state.advisoryResult.hs_market.normalized_8digit} savings report ready.`, "success");
   } catch (err) {
-    state.errorMsg = err.message || "Trade advisory request failed.";
+    state.errorMsg = err.message || "Insurance & HS advisory failed.";
   } finally {
     state.advisoryBusy = false;
     render();
@@ -954,7 +1056,6 @@ async function runSandboxVerify() {
     state.sandboxReport = await res.json();
     state.errorMsg = null;
     render();
-    announce(`Sandbox verified: ${state.sandboxReport.status}`);
   } catch (err) {
     state.errorMsg = `Sandbox verification error: ${err.message}`;
     render();
@@ -967,29 +1068,22 @@ async function runApiConsoleCall(endpointKey) {
   const t0 = performance.now();
   try {
     let res;
-    if (endpointKey === "health") {
-      res = await fetch("/health");
-    } else if (endpointKey === "rules") {
-      res = await fetch("/api/rules");
-    } else if (endpointKey === "sample_trapped") {
-      res = await fetch("/api/sample-packet?scenario=trapped");
-    } else if (endpointKey === "sample_clean") {
-      res = await fetch("/api/sample-packet?scenario=clean");
-    } else if (endpointKey === "verify_bundle") {
-      const body = state.report?.extracted_bundle || {};
-      const refDate = state.reauditDraft?.audit_date || todayIsoDate();
+    const refDate = state.reauditDraft?.audit_date || todayIsoDate();
+    if (endpointKey === "health") res = await fetch("/health");
+    else if (endpointKey === "rules") res = await fetch("/api/rules");
+    else if (endpointKey === "sample_trapped") res = await fetch("/api/sample-packet?scenario=trapped");
+    else if (endpointKey === "sample_clean") res = await fetch("/api/sample-packet?scenario=clean");
+    else if (endpointKey === "verify_bundle") {
       res = await fetch(`/api/verify-bundle?audit_date=${encodeURIComponent(refDate)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify(state.report?.extracted_bundle || {}),
       });
     } else if (endpointKey === "reaudit") {
-      const body = state.report?.extracted_bundle || {};
-      const refDate = state.reauditDraft?.audit_date || todayIsoDate();
       res = await fetch("/api/reaudit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ extracted_bundle: body, audit_date: refDate }),
+        body: JSON.stringify({ extracted_bundle: state.report?.extracted_bundle || {}, audit_date: refDate }),
       });
     } else if (endpointKey === "report_pdf") {
       res = await fetch("/api/audit/report-pdf", {
@@ -1000,7 +1094,7 @@ async function runApiConsoleCall(endpointKey) {
       const ms = Math.max(1, Math.round(performance.now() - t0));
       if (res.ok) {
         const blob = await res.blob();
-        const header = await blob.slice(0, 8).text();
+        const hdr = await blob.slice(0, 8).text();
         state.apiConsoleResult = {
           endpointKey,
           status: res.status,
@@ -1009,13 +1103,11 @@ async function runApiConsoleCall(endpointKey) {
             content_type: res.headers.get("content-type"),
             content_disposition: res.headers.get("content-disposition"),
             pdf_bytes: blob.size,
-            pdf_magic_header: header.trim(),
-            note: "Valid ReportLab PDF stream verified. Use Download PDF Report in the topbar or Workbench to save locally.",
+            pdf_magic_header: hdr.trim(),
           },
         };
       } else {
-        const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
-        state.apiConsoleResult = { endpointKey, status: res.status, ms, json: err };
+        state.apiConsoleResult = { endpointKey, status: res.status, ms, json: await res.json().catch(() => ({})) };
       }
       state.apiConsoleBusy = false;
       render();
@@ -1045,112 +1137,58 @@ async function runApiConsoleCall(endpointKey) {
 }
 
 // ---------------------------------------------------------------------------
-// Persistent Chrome Sync (Left Rail, Topbar, Health Indicator)
+// Navigation, Role State & Top Chrome Sync
 // ---------------------------------------------------------------------------
 
+function isDeveloperRoute(route) {
+  return route === "/developers" || route === "/rules" || route === "/documents" || route === "/api-console";
+}
+
+function setRole(role) {
+  state.role = role === "buyer" ? "buyer" : "seller";
+  syncChrome();
+  render();
+  announce(`Switched view to ${state.role === "buyer" ? "Importer (Buyer)" : "Exporter (Seller)"}`);
+}
+
 function syncChrome() {
+  document.title = `${ROUTE_TITLES[state.route] || "ClearPort"} — ClearPort`;
+  const effectiveNav =
+    state.route === "/trade-intel"
+      ? "/ports"
+      : isDeveloperRoute(state.route)
+      ? "/developers"
+      : state.route;
+
   document.querySelectorAll("[data-nav]").forEach((el) => {
     const target = el.getAttribute("data-nav");
-    if (target === state.route) el.setAttribute("aria-current", "page");
+    if (target === effectiveNav) el.setAttribute("aria-current", "page");
     else el.removeAttribute("aria-current");
   });
 
-  const titleEl = document.getElementById("topbar-view-title");
-  if (titleEl) titleEl.textContent = ROUTE_TITLES[state.route] || "ClearPort AI";
+  document.querySelectorAll("[data-set-role]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.setRole === state.role));
+  });
 
-  const dot = document.getElementById("rail-health-dot");
-  const txt = document.getElementById("rail-health-text");
-  const footerSummary = document.getElementById("footer-engine-summary");
-  if (dot && txt) {
-    if (state.health.status === "ok" && state.health.gemini_configured) {
-      dot.className = "w-2 h-2 rounded-full bg-emerald-400 shrink-0";
-      txt.textContent = `Live: ${state.health.model}`;
-    } else if (state.health.status === "ok") {
-      dot.className = "w-2 h-2 rounded-full bg-amber-400 shrink-0";
-      txt.textContent = `Fixture · ${state.health.model}`;
-    } else {
-      dot.className = "w-2 h-2 rounded-full bg-red-400 shrink-0";
-      txt.textContent = "Backend unreachable";
-    }
-  }
-  if (footerSummary && state.health.model) {
-    footerSummary.textContent = `Layer 1: ${state.health.model} Interactions API (store=False) · Layer 2: Deterministic Python Decimal Engine`;
-  }
-
-  const pdfBtn = document.getElementById("topbar-pdf-btn");
-  if (pdfBtn) {
-    pdfBtn.disabled = !state.report || state.pdfExportBusy;
-    const labelSpan = pdfBtn.querySelector("span");
-    if (labelSpan) labelSpan.textContent = state.pdfExportBusy ? "Generating PDF…" : "Download PDF Report";
-  }
-
+  const badge = document.getElementById("nav-audit-badge");
   const eff = getEffectiveMetrics();
-  const issueBadge = document.getElementById("rail-badge-issues");
-  const ruleBadge = document.getElementById("rail-badge-rules");
-  const railStatus = document.getElementById("rail-status-pill");
-  const railName = document.getElementById("rail-packet-name");
-  const railMeta = document.getElementById("rail-packet-meta");
-  const modePill = document.getElementById("topbar-mode-pill");
-
-  if (ruleBadge && state.rulesCatalog.length) {
-    ruleBadge.textContent = String(state.rulesCatalog.length);
-  }
-  if (eff && state.report) {
-    const c = deriveCorridor(state.report);
-    if (issueBadge) {
-      issueBadge.textContent = String(eff.active.length);
-      issueBadge.className =
-        eff.active.length === 0
-          ? "font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white tabular-nums"
-          : eff.status === "WARNING"
-          ? "font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-600 text-white tabular-nums"
-          : "font-mono text-[10px] px-1.5 py-0.5 rounded bg-red-600 text-white tabular-nums";
-    }
-    if (railStatus) {
-      railStatus.textContent = eff.status === "CLEAR" ? "CLEAR" : eff.status === "WARNING" ? "WARN" : "HOLD";
-      railStatus.className =
-        eff.status === "CLEAR"
-          ? "px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-200 font-semibold"
-          : eff.status === "WARNING"
-          ? "px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 font-semibold"
-          : "px-1.5 py-0.5 rounded bg-red-500/20 text-red-200 font-semibold";
-    }
-    if (railName) {
-      const scen = state.packetMeta?.scenario;
-      railName.textContent =
-        state.report.extraction_mode === "reaudit_inline"
-          ? `Re-Audited · ${c.lcNumber}`
-          : scen === "clean"
-          ? "Pune Clean Reference"
-          : scen === "uploaded"
-          ? `Upload · ${c.lcNumber}`
-          : "Pune 4-Trap Sample";
-    }
-    if (railMeta) {
-      railMeta.textContent = `${c.originCode} → ${c.destCode} · ${fmtMoney(c.amount, c.currency)}`;
-    }
-    if (modePill) {
-      if (state.report.extraction_mode === "gemini_live") {
-        modePill.textContent = `LIVE · ${state.report.model_used}`;
-        modePill.className = "hidden md:inline-flex items-center gap-1.5 font-mono text-[11px] px-2.5 py-1 rounded border border-emerald-300 bg-emerald-50 text-emerald-900";
-      } else if (state.report.extraction_mode === "reaudit_inline") {
-        modePill.textContent = "RE-AUDITED · DETERMINISTIC";
-        modePill.className = "hidden md:inline-flex items-center gap-1.5 font-mono text-[11px] px-2.5 py-1 rounded border border-emerald-300 bg-emerald-50 text-emerald-900";
-      } else {
-        modePill.textContent = eff.isSimulating ? "SIMULATION PREVIEW" : "SAMPLE FIXTURE";
-        modePill.className = "hidden md:inline-flex items-center gap-1.5 font-mono text-[11px] px-2.5 py-1 rounded border border-amber-300 bg-brass-soft text-brass-text";
-      }
+  if (badge && eff) {
+    if (eff.active.length > 0) {
+      badge.textContent = String(eff.active.length);
+      badge.className = "ml-1.5 px-1.5 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums bg-red-100 text-red-700";
+    } else {
+      badge.textContent = "0";
+      badge.className = "ml-1.5 px-1.5 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums bg-emerald-100 text-emerald-800";
     }
   }
 }
 
-// ---------------------------------------------------------------------------
-// Router (History API + fast View Transitions)
-// ---------------------------------------------------------------------------
-
 function setRoute(path, { replace = false, skipRender = false } = {}) {
   const next = normalizeRoute(path);
   if (state.route !== next) state.errorMsg = null;
+  if (next === "/rules") state.devTab = "rules";
+  else if (next === "/documents") state.devTab = "documents";
+  else if (next === "/api-console") state.devTab = "api";
   state.route = next;
   if (window.location.pathname !== next) {
     window.history[replace ? "replaceState" : "pushState"]({}, "", next);
@@ -1173,7 +1211,7 @@ function setRoute(path, { replace = false, skipRender = false } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Shared Visual Components (Dynamic Sea Corridor SVG & Risk Arc)
+// Shared Visual Components (Sea Corridor SVG, Risk Gauge, Citations)
 // ---------------------------------------------------------------------------
 
 function renderCorridorSvgHtml(eff, report) {
@@ -1183,23 +1221,20 @@ function renderCorridorSvgHtml(eff, report) {
   const dash = st === "CLEAR" ? "0" : st === "WARNING" ? "125" : "245";
   const tx = st === "CLEAR" ? "translate(382px, 48px)" : st === "WARNING" ? "translate(282px, 68px)" : "translate(152px, 38px)";
   return `
-    <svg viewBox="0 0 420 110" class="w-full h-auto block" role="img" aria-label="Maritime shipping corridor from ${escapeHtml(c.originRaw)} to ${escapeHtml(c.destRaw)}">
+    <svg viewBox="0 0 420 110" class="w-full h-auto block" role="img" aria-label="Ocean shipping route from ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)}">
       <line x1="0" y1="56" x2="420" y2="56" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 4" />
-      <line x1="152" y1="12" x2="152" y2="96" stroke="rgba(255,255,255,0.06)" />
-      <line x1="282" y1="12" x2="282" y2="96" stroke="rgba(255,255,255,0.06)" />
       <path d="M 38 56 C 95 56, 105 38, 152 38 C 215 38, 225 68, 282 68 C 325 68, 345 48, 382 48" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.5" stroke-dasharray="5 5" />
       <path class="corridor-route-fill" d="M 38 56 C 95 56, 105 38, 152 38 C 215 38, 225 68, 282 68 C 325 68, 345 48, 382 48" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-dasharray="372" stroke-dashoffset="${dash}" />
-      <circle cx="38" cy="56" r="5" fill="#0F294A" stroke="#F59E0B" stroke-width="2" />
-      <text x="38" y="80" text-anchor="middle" fill="#E2E8F0" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600">ORIGIN</text>
-      <text x="38" y="92" text-anchor="middle" fill="#94A3B8" font-family="JetBrains Mono, monospace" font-size="8">Factory</text>
-      <circle cx="152" cy="38" r="6" fill="#0F294A" stroke="${color}" stroke-width="2.2" />
-      <text x="152" y="20" text-anchor="middle" fill="#FDE68A" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">${escapeHtml(c.originCode)}</text>
-      <text x="152" y="57" text-anchor="middle" fill="#CBD5E1" font-family="JetBrains Mono, monospace" font-size="8">${escapeHtml(c.originShort)}</text>
-      <circle cx="282" cy="68" r="4.5" fill="#0F294A" stroke="#94A3B8" stroke-width="1.8" />
-      <text x="282" y="88" text-anchor="middle" fill="#CBD5E1" font-family="JetBrains Mono, monospace" font-size="8.5">${escapeHtml(c.midpointLabel)}</text>
-      <circle cx="382" cy="48" r="6" fill="#0F294A" stroke="${st === "CLEAR" ? "#10B981" : "#94A3B8"}" stroke-width="2" />
-      <text x="382" y="29" text-anchor="middle" fill="#E2E8F0" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">${escapeHtml(c.destCode)}</text>
-      <text x="382" y="69" text-anchor="middle" fill="#94A3B8" font-family="JetBrains Mono, monospace" font-size="8">${escapeHtml(c.destShort)}</text>
+      <circle cx="38" cy="56" r="5" fill="#0A2540" stroke="#38BDF8" stroke-width="2" />
+      <text x="38" y="80" text-anchor="middle" fill="#E2E8F0" font-family="IBM Plex Sans, sans-serif" font-size="9" font-weight="600">Factory</text>
+      <circle cx="152" cy="38" r="6" fill="#0A2540" stroke="${color}" stroke-width="2.2" />
+      <text x="152" y="20" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">${escapeHtml(c.originCode)}</text>
+      <text x="152" y="57" text-anchor="middle" fill="#CBD5E1" font-family="IBM Plex Sans, sans-serif" font-size="8.5">${escapeHtml(c.originShort)}</text>
+      <circle cx="282" cy="68" r="4.5" fill="#0A2540" stroke="#94A3B8" stroke-width="1.8" />
+      <text x="282" y="88" text-anchor="middle" fill="#CBD5E1" font-family="IBM Plex Sans, sans-serif" font-size="8.5">${escapeHtml(c.midpointLabel)}</text>
+      <circle cx="382" cy="48" r="6" fill="#0A2540" stroke="${st === "CLEAR" ? "#10B981" : "#94A3B8"}" stroke-width="2" />
+      <text x="382" y="29" text-anchor="middle" fill="#FFFFFF" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">${escapeHtml(c.destCode)}</text>
+      <text x="382" y="69" text-anchor="middle" fill="#CBD5E1" font-family="IBM Plex Sans, sans-serif" font-size="8.5">${escapeHtml(c.destShort)}</text>
       <g class="vessel-marker" style="transform: ${tx}">
         <polygon points="-9,-3 9,-3 6,4 -7,4" fill="${color}" />
         <rect x="-5" y="-8" width="7" height="5" rx="1" fill="#FFFFFF" />
@@ -1214,7 +1249,7 @@ function renderRiskGaugeHtml(riskScore, status) {
   const offset = c - (clamped / 100) * c;
   const stroke =
     status === "CLEAR" || status === "LOW"
-      ? "#15803D"
+      ? "#047857"
       : status === "WARNING" || status === "MODERATE"
       ? "#B45309"
       : "#B91C1C";
@@ -1225,243 +1260,451 @@ function renderRiskGaugeHtml(riskScore, status) {
         <circle class="gauge-arc" cx="40" cy="40" r="32" fill="none" stroke="${stroke}" stroke-width="7" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${offset.toFixed(2)}"></circle>
       </svg>
       <div class="absolute inset-0 flex flex-col items-center justify-center">
-        <span class="font-mono font-bold text-lg text-navy tabular-nums leading-none">${clamped}</span>
-        <span class="text-[11px] font-mono font-semibold text-slate-700 mt-0.5">RISK</span>
+        <span class="font-mono font-bold text-lg text-ocean-navy tabular-nums leading-none">${clamped}</span>
+        <span class="text-[10px] font-medium text-slate-600 mt-0.5">Risk</span>
       </div>
     </div>`;
 }
 
+function renderGroundingSourcesHtml(sources, queries, meta) {
+  const validSources = (sources || [])
+    .map((s) => ({ ...s, safeUrl: safeHttpUrl(s.url) }))
+    .filter((s) => Boolean(s.safeUrl));
+  return `
+    <div class="card-surface p-5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-2.5">
+        <h3 class="font-display font-semibold text-sm text-ocean-navy">Verified public web sources (${validSources.length})</h3>
+        <span class="font-mono text-xs text-slate-500 tabular-nums">${escapeHtml(meta.generated_at_utc)}</span>
+      </div>
+      ${
+        queries?.length
+          ? `<div class="flex flex-wrap items-center gap-1.5 text-xs">
+              <span class="text-slate-500">Searched:</span>
+              ${queries.map((q) => `<span class="px-2.5 py-0.5 rounded-full bg-mist border border-hairline text-slate-700">${escapeHtml(q)}</span>`).join("")}
+            </div>`
+          : ""
+      }
+      ${
+        validSources.length
+          ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              ${validSources
+                .map(
+                  (s) => `
+                <a href="${escapeHtml(s.safeUrl)}" target="_blank" rel="noopener noreferrer" class="min-w-0 p-3 rounded-lg border border-hairline bg-mist hover:border-brand text-xs space-y-1 block transition-colors">
+                  <p class="font-medium text-ocean-navy truncate">${escapeHtml(s.title)}</p>
+                  ${s.snippet ? `<p class="text-slate-600 line-clamp-2">${escapeHtml(s.snippet)}</p>` : ""}
+                </a>`
+                )
+                .join("")}
+            </div>`
+          : `<p class="text-xs text-slate-600">Live web check completed with no external links attached.</p>`
+      }
+      <p class="text-xs text-slate-500 pt-2 border-t border-hairline">${escapeHtml(meta.disclaimer || "")}</p>
+    </div>`;
+}
+
 // ---------------------------------------------------------------------------
-// VIEW 1: / (Port Overview — Dynamic Maritime Editorial + Product Entry)
+// VIEW 1: / (Overview — Google Stitch ClearPort Enterprise Landing)
 // ---------------------------------------------------------------------------
 
 function viewOverview() {
   const eff = getEffectiveMetrics();
   const c = deriveCorridor(state.report);
-  const stampText = eff
-    ? eff.status === "CLEAR"
-      ? eff.isSimulating
-        ? "CLEARED (PREVIEW)"
-        : "CLEARED FOR SAILING"
-      : eff.status === "WARNING"
-      ? `REVIEW · ${eff.active.length} ISSUE(S)`
-      : `PORT HOLD · ${eff.active.length} ISSUE(S)`
-    : "LOADING PACKET";
-  const stampCls =
-    eff?.status === "CLEAR"
-      ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
-      : eff?.status === "WARNING"
-      ? "border-amber-300/50 bg-amber-500/20 text-amber-200"
-      : "border-red-400/50 bg-red-500/20 text-red-200";
-  const passedCount = state.report?.rules_passed ?? "—";
-  const checkedCount = state.report?.rules_checked ?? "—";
-  const activeRuleTotal = state.rulesCatalog.length || state.report?.rule_evaluations?.length || 20;
+  const liveDem = computeClientDemurrage(state.routeIntelForm);
+  const docsClean = eff?.status === "CLEAR";
+  const stages = buildLifecycleStages(state.report, eff, c);
+  const activeStageIdx = docsClean ? 3 : 1; // Ocean Transit if cleared, Document Check if holding
+  const insuredCover = c.amount * 1.1;
+  const isSeller = state.role === "seller";
+
+  const rolePanel = isSeller
+    ? {
+        badge: "Exporter Workflow",
+        headline: "Get paid on time without bank rejections",
+        lead: "Catch Letter of Credit mismatches before your documents reach the negotiating bank, and claim every rupee of Indian export duty remission.",
+        footerLabel: "Active shipment status",
+        footerMetric: docsClean ? "0 discrepancies — Ready for bank" : `${eff?.active.length || 0} issues caught before sailing`,
+        footerCta: "Open Document Audit",
+        footerHref: "/workbench",
+        cards: [
+          {
+            title: "Prevent LC bank rejections",
+            body: "Cross-check your Commercial Invoice, Packing List, and Bill of Lading against LC clauses to eliminate costly discrepancy fees and payment holds.",
+            href: "/workbench",
+            action: "Audit shipping documents",
+          },
+          {
+            title: "Claim full RoDTEP remission",
+            body: "Verify 8-digit ITC-HS codes and mandatory RoDTEP declarations on your invoice so export incentives are never forfeited at customs.",
+            href: "/savings",
+            action: "Check HS & duty incentives",
+          },
+          {
+            title: "Meet vessel cut-offs with confidence",
+            body: "Monitor origin gate-in readiness, weighbridge weight parity, and live port congestion so your container never misses its sailing.",
+            href: "/ports",
+            action: "Check port conditions",
+          },
+        ],
+      }
+    : {
+        badge: "Importer Workflow",
+        headline: "Receive cargo on time without port holds or demurrage",
+        lead: "Verify that your supplier's documents match your Letter of Credit before funds release, and track destination berth conditions in real time.",
+        footerLabel: "Protected arrival value",
+        footerMetric: `${fmtMoneyWhole(c.amount, c.currency)} covered under ${c.incotermCode}`,
+        footerCta: "Track Shipment Lifecycle",
+        footerHref: "/tracker",
+        cards: [
+          {
+            title: "Verify clean documents before payment",
+            body: "Confirm your supplier shipped on time with the exact material grade, weight, and Clean On-Board Bill of Lading before your bank settles.",
+            href: "/workbench",
+            action: "Review supplier documents",
+          },
+          {
+            title: "Avoid surprise port demurrage",
+            body: "Track Red Sea/Suez transit delays and destination port congestion early, model daily storage costs, and notify stakeholders ahead of arrival.",
+            href: "/ports",
+            action: "Model route & demurrage",
+          },
+          {
+            title: "Confirm insurance & landed duties",
+            body: "See exact Seller vs. Buyer risk transfer under Incoterms 2020, verify 110% ICC-A marine cover, and preview destination tariffs & certificates.",
+            href: "/savings",
+            action: "Inspect Incoterms & cover",
+          },
+        ],
+      };
 
   return `
-    <!-- Section 1: Real Blue-Hour Container Terminal Hero -->
-    <section class="photo-hero-port text-white border-b-2 border-brass relative overflow-hidden">
-      <div class="blueprint-grid-overlay absolute inset-0" aria-hidden="true"></div>
-      <div class="relative max-w-7xl mx-auto px-4 sm:px-8 py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-        <div class="lg:col-span-7 space-y-5">
-          <div class="inline-flex flex-wrap items-center gap-2 text-[11px] font-mono text-amber-200 bg-harbor/80 border border-amber-400/35 rounded px-2.5 py-1">
-            <span>${escapeHtml(c.originCode)}</span>
-            <span aria-hidden="true">→</span>
-            <span>${escapeHtml(c.destCode)}</span>
-            <span class="text-slate-400">|</span>
-            <span class="text-slate-200">UCP 600 · ISBP 821 · ICEGATE · LIVE SEARCH</span>
-          </div>
-
-          <h1 class="display-h1 font-display font-extrabold text-4xl sm:text-5xl leading-[1.05] text-white max-w-2xl">
-            Stop LC rejections
-            <span class="font-serifaccent italic font-semibold text-amber-300 block sm:inline">before cargo leaves port.</span>
-          </h1>
-
-          <p class="text-base text-slate-200 leading-relaxed max-w-[58ch]">
-            A production compliance operating system for Indian exporters, CHAs, and trade-finance engineers. <strong>${escapeHtml(state.health.model || "Gemini 4 Neon")}</strong> extracts scanned shipping PDFs and grounds live route/HS intelligence; deterministic Python enforces every UCP 600 date, Decimal tolerance, weight, ITC-HS code, and RoDTEP claim.
-          </p>
-
-          <div class="flex flex-wrap gap-3 pt-1">
-            <a href="/workbench" data-nav="/workbench" class="btn-tactile min-h-[48px] px-5 py-3 rounded-md bg-brass-text hover:bg-brass-hover text-white font-semibold text-sm border border-amber-400/40 inline-flex items-center justify-center gap-2">
-              Open Pre-Audit Workbench
-            </a>
-            <a href="/trade-intel" data-nav="/trade-intel" class="btn-tactile min-h-[48px] px-5 py-3 rounded-md bg-white/10 hover:bg-white/20 text-white border border-white/25 font-medium text-sm inline-flex items-center justify-center">
-              Live Route &amp; HS Intel
-            </a>
-            <a href="/rules" data-nav="/rules" class="btn-tactile min-h-[48px] px-4 py-3 rounded-md bg-harbor/75 hover:bg-harbor text-slate-100 border border-white/20 font-medium text-sm inline-flex items-center justify-center">
-              ${activeRuleTotal}-Rule Sandbox
-            </a>
-          </div>
-        </div>
-
-        <div class="lg:col-span-5">
-          <div class="rounded-lg bg-harbor/90 border border-white/20 p-5 space-y-4">
-            <div class="flex flex-wrap items-start justify-between gap-2 border-b border-white/15 pb-3">
-              <div class="min-w-0 flex-1">
-                <p class="font-mono text-[10px] uppercase tracking-wider text-slate-300">Active ${escapeHtml(c.originCode)} → ${escapeHtml(c.destCode)} Manifest</p>
-                <p class="font-display font-bold text-sm text-white mt-0.5 leading-snug break-words">${escapeHtml(c.beneficiaryShort)} → ${escapeHtml(c.applicantShort)}</p>
-              </div>
-              <span class="font-mono text-[11px] font-semibold px-2.5 py-1 rounded border ${stampCls} whitespace-nowrap shrink-0">${stampText}</span>
-            </div>
-            <div class="rounded bg-slate-950/75 border border-white/10 p-3">
-              ${renderCorridorSvgHtml(eff, state.report)}
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
-              <div class="p-2.5 rounded bg-white/5 border border-white/10">
-                <span class="text-slate-300 block">RULES PASSED</span>
-                <span class="text-white font-semibold tabular-nums">${passedCount}&nbsp;/&nbsp;${checkedCount}</span>
-              </div>
-              <div class="p-2.5 rounded bg-white/5 border border-white/10">
-                <span class="text-slate-300 block">EXPOSURE</span>
-                <span class="text-amber-200 font-semibold tabular-nums">${eff ? fmtMoney(eff.totalExposure, "USD") : "—"}</span>
-              </div>
-              <div class="p-2.5 rounded bg-white/5 border border-white/10">
-                <span class="text-slate-300 block">CUTOFF</span>
-                <span class="text-white font-semibold tabular-nums">${escapeHtml(state.report?.presentation_deadline || "N/A")}</span>
-              </div>
+    <!-- 1. Full-Bleed Blue-Hour Container Terminal Hero -->
+    <section class="photo-hero-port text-white">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+          <!-- Left Copy & 2 Clean CTAs -->
+          <div class="lg:col-span-6 space-y-6">
+            <h1 class="display-h1 font-display font-bold text-4xl sm:text-5xl lg:text-[54px] leading-[1.08] text-white">
+              Ship across borders without delays or surprise fees.
+            </h1>
+            <p class="text-base sm:text-lg text-slate-200 leading-relaxed max-w-[52ch]">
+              ClearPort helps both exporters and importers verify shipping documents, track cargo port-to-port, check live route disruptions, and uncover hidden cost savings.
+            </p>
+            <div class="flex flex-wrap items-center gap-3.5 pt-2">
+              <a href="/workbench" data-nav="/workbench" class="btn-tactile inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold text-sm">
+                <span>Audit your documents</span>
+              </a>
+              <a href="/tracker" data-nav="/tracker" class="btn-tactile inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-lg border border-white/30 bg-white/10 hover:bg-white/20 text-white font-semibold text-sm">
+                <span>Track live shipment</span>
+              </a>
             </div>
           </div>
-        </div>
-      </div>
-    </section>
 
-    <!-- Section 2: Four Production Capabilities (Zero Dead Links) -->
-    <section class="max-w-7xl mx-auto px-4 sm:px-8 py-12 space-y-6">
-      <div class="flex flex-wrap items-end justify-between gap-4 border-b border-ledger pb-4">
-        <div>
-          <p class="font-mono text-[11px] uppercase tracking-wider text-brass-text font-semibold">Production Maritime Workflow</p>
-          <h2 class="display-h2 font-display font-extrabold text-2xl sm:text-3xl text-navy mt-1">
-            Audit, fix inline, export PDF, and monitor live lanes.
-          </h2>
-        </div>
-        <a href="/documents" data-nav="/documents" class="text-sm font-semibold text-navy underline hover:text-brass-text">
-          Browse Document Vault &amp; SHA-256 Digests →
-        </a>
-      </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <a href="/workbench" data-nav="/workbench" class="group bg-white border border-ledger hover:border-navy rounded-lg p-5 space-y-2.5 transition-colors">
-          <p class="font-mono text-[11px] uppercase tracking-wider text-brass-text font-semibold">01 · Audit &amp; Fix Loop</p>
-          <h3 class="font-display font-bold text-base text-navy">Workbench &amp; Re-Audit</h3>
-          <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Upload 1–6 PDFs, edit discrepant fields inline, re-verify live via <code class="font-mono text-xs text-navy">POST /api/reaudit</code>, and download an executive ReportLab PDF.
-          </p>
-          <span class="inline-block text-xs font-mono font-semibold text-navy pt-1">Open workbench →</span>
-        </a>
-
-        <a href="/trade-intel" data-nav="/trade-intel" class="group bg-white border border-ledger hover:border-navy rounded-lg p-5 space-y-2.5 transition-colors">
-          <p class="font-mono text-[11px] uppercase tracking-wider text-brass-text font-semibold">02 · Live Google Search</p>
-          <h3 class="font-display font-bold text-base text-navy">Route &amp; HS Intelligence</h3>
-          <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Query live Red Sea/port disruptions, model exact INR demurrage &amp; LC delay costs, compare ICC-A/B/C marine cover, and inspect 8-digit HS markets.
-          </p>
-          <span class="inline-block text-xs font-mono font-semibold text-navy pt-1">Launch trade intel →</span>
-        </a>
-
-        <a href="/rules" data-nav="/rules" class="group bg-white border border-ledger hover:border-navy rounded-lg p-5 space-y-2.5 transition-colors">
-          <p class="font-mono text-[11px] uppercase tracking-wider text-brass-text font-semibold">03 · Zero-LLM Math</p>
-          <h3 class="font-display font-bold text-base text-navy">${activeRuleTotal}-Rule Engine &amp; Sandbox</h3>
-          <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Inspect PASS/FAIL/SKIPPED proof traces across UCP 600, ISBP 821, Incoterms 2020, and ICEGATE, and test cent-level Decimal boundaries live.
-          </p>
-          <span class="inline-block text-xs font-mono font-semibold text-navy pt-1">Open rule sandbox →</span>
-        </a>
-
-        <a href="/api-console" data-nav="/api-console" class="group bg-white border border-ledger hover:border-navy rounded-lg p-5 space-y-2.5 transition-colors">
-          <p class="font-mono text-[11px] uppercase tracking-wider text-brass-text font-semibold">04 · Integrators &amp; Judges</p>
-          <h3 class="font-display font-bold text-base text-navy">Live API Console</h3>
-          <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Execute every REST endpoint live from the browser, inspect raw JSON &amp; latency, copy <code class="font-mono text-xs text-navy">curl</code>/Python snippets, and review privacy posture.
-          </p>
-          <span class="inline-block text-xs font-mono font-semibold text-navy pt-1">Open API console →</span>
-        </a>
-      </div>
-    </section>
-
-    <!-- Section 3: Aerial Cargo Vessel Feature (100% Dynamically Bound to Active AuditReport) -->
-    <section class="max-w-7xl mx-auto px-4 sm:px-8 pb-12">
-      <div class="photo-corridor-vessel rounded-xl overflow-hidden border border-slate-800 text-white grid grid-cols-1 lg:grid-cols-12">
-        <div class="lg:col-span-8 p-8 sm:p-10 space-y-4">
-          <p class="font-mono text-[11px] uppercase tracking-wider text-amber-300 font-semibold">${escapeHtml(c.originRaw)} → ${escapeHtml(c.destRaw)} · LC ${escapeHtml(c.lcNumber)}</p>
-          <h2 class="display-h2 font-display font-extrabold text-2xl sm:text-3xl leading-tight">
+          <!-- Right Elevated Pure-White Floating Live Shipment Overview Card -->
+          <div class="lg:col-span-6">
             ${
-              eff?.status === "CLEAR"
-                ? `Active shipment cleared <span class="font-serifaccent italic font-semibold text-emerald-300">with zero hold exposure.</span>`
-                : `One missed line in a PDF triggers <span class="font-serifaccent italic font-semibold text-amber-300">real berth demurrage.</span>`
+              !state.report
+                ? `<div class="card-float p-6 sm:p-7 text-slate-900 space-y-4">
+                    <div class="flex items-center justify-between">
+                      <span class="text-xs font-medium text-slate-500">Live Shipment Overview</span>
+                      <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-brand-soft text-brand">Loading shipment…</span>
+                    </div>
+                    <h2 class="font-display font-bold text-lg text-ocean-navy">Preparing Pune to Rotterdam trade dossier</h2>
+                    <progress class="pipeline-progress" aria-label="Loading shipment overview"></progress>
+                    <p class="text-xs text-slate-500">Running 20-rule document compliance and corridor calculations.</p>
+                  </div>`
+                : `<div class="card-float p-6 sm:p-7 text-slate-900 space-y-5">
+              <!-- Card Header -->
+              <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-hairline">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-xs font-medium text-slate-500">Live Shipment Overview</span>
+                    <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                      docsClean ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"
+                    }">
+                      <span class="w-1.5 h-1.5 rounded-full ${docsClean ? "bg-emerald-600" : "bg-red-600"}"></span>
+                      ${docsClean ? "Cleared to Sail" : "Action Needed Before Sailing"}
+                    </span>
+                  </div>
+                  <h2 class="font-display font-bold text-lg sm:text-xl text-ocean-navy mt-1">
+                    ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)}
+                  </h2>
+                  <p class="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                    LC ${escapeHtml(c.lcNumber)} &middot; ${fmtMoneyWhole(c.amount, c.currency)} &middot; ${escapeHtml(c.incotermCode)}
+                  </p>
+                </div>
+                <div class="text-left sm:text-right shrink-0">
+                  <span class="text-xs text-slate-500 block">Carrier</span>
+                  <span class="text-sm font-semibold text-ocean-navy">${escapeHtml(c.carrier)}</span>
+                </div>
+              </div>
+
+              <!-- 6-Stage Horizontal Port-to-Port Progress Bar -->
+              <div>
+                <div class="flex items-center justify-between text-xs mb-2">
+                  <span class="font-semibold text-ocean-navy">Port-to-Port Progress</span>
+                  <span class="font-medium text-brand tabular-nums">Stage ${activeStageIdx + 1} of 6 &middot; ${escapeHtml(stages[activeStageIdx].short)}</span>
+                </div>
+                <div class="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                  ${stages
+                    .map((st, idx) => {
+                      const barCls =
+                        st.state === "done"
+                          ? "bg-emerald-600"
+                          : st.state === "hold"
+                          ? "bg-red-600"
+                          : st.state === "active"
+                          ? "bg-brand"
+                          : st.state === "warn"
+                          ? "bg-amber-500"
+                          : "bg-slate-200";
+                      const lblCls =
+                        idx === activeStageIdx
+                          ? st.state === "hold"
+                            ? "text-red-700 font-semibold"
+                            : "text-brand font-semibold"
+                          : "text-slate-600";
+                      return `
+                        <button type="button" data-open-stage="${idx}" class="text-left group min-h-[44px] py-1.5 flex flex-col justify-center focus-visible:outline-brand rounded">
+                          <div class="h-2 rounded-full ${barCls} transition-opacity group-hover:opacity-80"></div>
+                          <span class="block text-[11px] ${lblCls} mt-1.5 truncate">${escapeHtml(st.short)}</span>
+                        </button>`;
+                    })
+                    .join("")}
+                </div>
+              </div>
+
+              <!-- Live Status Tiles -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <a href="/workbench" data-nav="/workbench" class="flex items-start gap-3 p-3.5 rounded-lg border transition-colors ${
+                  docsClean
+                    ? "bg-emerald-50/70 border-emerald-200 hover:border-emerald-400"
+                    : "bg-red-50/70 border-red-200 hover:border-red-400"
+                }">
+                  <span class="w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 text-white text-xs font-bold ${
+                    docsClean ? "bg-emerald-600" : "bg-red-600"
+                  }" aria-hidden="true">${docsClean ? "✓" : "!"}</span>
+                  <div class="min-w-0">
+                    <span class="text-xs font-semibold block ${docsClean ? "text-emerald-950" : "text-red-950"}">
+                      ${docsClean ? "Documents Cleared" : `${eff?.active.length || 0} Document Issues Found`}
+                    </span>
+                    <span class="text-xs ${docsClean ? "text-emerald-800" : "text-red-800"}">
+                      ${docsClean ? "LC, Invoice, Packing List & B/L verified" : "Fix dates, weight, specs & HS inline"}
+                    </span>
+                  </div>
+                </a>
+
+                <a href="/ports" data-nav="/ports" class="flex items-start gap-3 p-3.5 rounded-lg border bg-amber-50/70 border-amber-200 hover:border-amber-400 transition-colors">
+                  <span class="w-5 h-5 rounded-full bg-amber-600 text-white flex items-center justify-center shrink-0 mt-0.5 text-xs font-bold" aria-hidden="true">i</span>
+                  <div class="min-w-0">
+                    <span class="text-xs font-semibold text-amber-950 block">
+                      ${state.routeIntelResult ? `${escapeHtml(state.routeIntelResult.overall_risk_level)} Corridor Risk` : `${escapeHtml(c.midpointLabel)} & Port Status`}
+                    </span>
+                    <span class="text-xs text-amber-900">
+                      ${state.routeIntelResult ? `${state.routeIntelResult.disruption_alerts.length} live alerts found` : `Check live ${escapeHtml(c.originShort)} & ${escapeHtml(c.destShort)} delays`}
+                    </span>
+                  </div>
+                </a>
+              </div>
+
+              <!-- Live Savings Callout Strip -->
+              <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200">
+                <div>
+                  <span class="text-sm font-bold text-emerald-950 tabular-nums block">
+                    ${
+                      eff && eff.totalExposure > 0
+                        ? `${fmtMoneyWhole(eff.totalExposure, "USD")} immediate savings identified`
+                        : "Zero bank discrepancy exposure"
+                    }
+                  </span>
+                  <span class="text-xs text-emerald-800">
+                    ${
+                      eff && eff.totalExposure > 0
+                        ? "RoDTEP duty remission & bank discrepancy fees protected"
+                        : `Full ${fmtMoneyWhole(c.amount, c.currency)} shipment cleared for clean settlement`
+                    }
+                  </span>
+                </div>
+                <a href="/tracker" data-nav="/tracker" class="text-xs font-semibold text-brand hover:underline whitespace-nowrap">
+                  View full tracker
+                </a>
+              </div>
+            </div>`
             }
-          </h2>
-          <p class="text-sm sm:text-base text-slate-200 leading-relaxed max-w-[58ch]">
-            ${
-              eff
-                ? eff.active.length === 0
-                  ? `Active consignment (${fmtMoney(c.amount, c.currency)}) passed ${passedCount} of ${checkedCount} deterministic rules with zero bank discrepancy fees and full RoDTEP compliance.`
-                  : `Active consignment (${fmtMoney(c.amount, c.currency)}) currently has ${eff.active.length} active compliance blocker(s) across LC, Invoice, Packing List, and Ocean B/L. Fix them inline or model live delay costs before vessel cut-off.`
-                : "Loading live active shipment exposure metrics from the deterministic verification engine."
-            }
-          </p>
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-2 border-t border-white/15 font-mono">
-            <div>
-              <span class="text-[11px] text-slate-300 block">INDICATIVE BANK FEES</span>
-              <span class="text-lg font-bold text-white tabular-nums">${eff ? fmtMoney(eff.bankFee, "USD") : "—"}</span>
-            </div>
-            <div>
-              <span class="text-[11px] text-slate-300 block">RoDTEP AT RISK (~1%)</span>
-              <span class="text-lg font-bold text-amber-300 tabular-nums">${eff ? fmtMoney(eff.rodtepRisk, "USD") : "—"}</span>
-            </div>
-            <div class="col-span-2 sm:col-span-1">
-              <span class="text-[11px] text-slate-300 block">DELAY EXPOSURE</span>
-              <span class="text-lg font-bold text-white tabular-nums">${eff ? escapeHtml(eff.delayWindowShort) : "—"}</span>
-            </div>
           </div>
         </div>
-        <div class="hidden lg:block lg:col-span-4" aria-hidden="true"></div>
       </div>
     </section>
 
-    <!-- Section 4: Port Operations Bridge Photo + Architecture Comparison -->
-    <section class="max-w-7xl mx-auto px-4 sm:px-8 pb-16 space-y-6">
-      <div class="photo-control-bridge rounded-xl overflow-hidden border border-slate-800 text-white p-8 sm:p-10 space-y-6">
-        <div class="max-w-2xl space-y-2">
-          <p class="font-mono text-[11px] uppercase tracking-wider text-amber-300 font-semibold">Architectural Guarantee · Zero LLM Arithmetic</p>
-          <h2 class="display-h2 font-display font-extrabold text-2xl sm:text-3xl leading-tight">
-            Why pure LLM wrappers fail banking audits
+    <!-- 2. Built for Both Sides of Every Shipment (Interactive Seller / Buyer Bento) -->
+    <section class="bg-white border-b border-hairline">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 space-y-10">
+        <div class="flex flex-col md:flex-row md:items-end justify-between gap-6">
+          <div class="space-y-3 max-w-xl">
+            <h2 class="display-h2 font-display font-bold text-3xl sm:text-4xl text-ocean-navy leading-tight">
+              Built for both sides of every shipment
+            </h2>
+            <p class="text-base text-slate-600 leading-relaxed">
+              Whether you are exporting goods and collecting payment under a Letter of Credit, or importing cargo and clearing destination customs, ClearPort adapts every check to your side of the trade.
+            </p>
+          </div>
+
+          <div role="group" aria-label="Switch Exporter or Importer view" class="inline-flex items-center bg-mist p-1 rounded-lg border border-hairline self-start md:self-auto">
+            <button type="button" data-set-role="seller" aria-pressed="${isSeller}" class="role-pill btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-md text-sm font-semibold">
+              Exporter (Seller)
+            </button>
+            <button type="button" data-set-role="buyer" aria-pressed="${!isSeller}" class="role-pill btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-md text-sm font-semibold">
+              Importer (Buyer)
+            </button>
+          </div>
+        </div>
+
+        <!-- Asymmetric Enterprise Bento Grid -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <!-- Primary Outcome Card -->
+          <div class="lg:col-span-5 bg-mist border border-hairline rounded-xl p-7 flex flex-col justify-between gap-8">
+            <div class="space-y-4">
+              <span class="inline-flex items-center px-3 py-1 rounded-md bg-brand-soft text-brand text-xs font-semibold">
+                ${escapeHtml(rolePanel.badge)}
+              </span>
+              <h3 class="font-display font-bold text-2xl text-ocean-navy leading-snug">
+                ${escapeHtml(rolePanel.headline)}
+              </h3>
+              <p class="text-sm sm:text-base text-slate-600 leading-relaxed">
+                ${escapeHtml(rolePanel.lead)}
+              </p>
+            </div>
+            <div class="pt-5 border-t border-hairline flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <span class="text-xs text-slate-500 block">${escapeHtml(rolePanel.footerLabel)}</span>
+                <span class="font-display font-bold text-base text-emerald-700 tabular-nums">${escapeHtml(rolePanel.footerMetric)}</span>
+              </div>
+              <a href="${rolePanel.footerHref}" data-nav="${rolePanel.footerHref}" class="text-sm font-semibold text-brand hover:underline">
+                ${escapeHtml(rolePanel.footerCta)}
+              </a>
+            </div>
+          </div>
+
+          <!-- Right 3 Capability Cards (2 Top + 1 Full-Width Bottom) -->
+          <div class="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-5">
+            ${rolePanel.cards
+              .map(
+                (card, idx) => `
+              <a href="${card.href}" data-nav="${card.href}" class="${idx === 2 ? "sm:col-span-2" : ""} card-surface hover:border-brand p-6 flex flex-col justify-between gap-4 transition-colors">
+                <div class="space-y-2">
+                  <h3 class="font-display font-bold text-lg text-ocean-navy">${escapeHtml(card.title)}</h3>
+                  <p class="text-sm text-slate-600 leading-relaxed">${escapeHtml(card.body)}</p>
+                </div>
+                <span class="text-sm font-semibold text-brand">${escapeHtml(card.action)}</span>
+              </a>`
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. How ClearPort Works in 3 Clear Steps -->
+    <section class="bg-mist border-b border-hairline">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 space-y-10">
+        <div class="space-y-3 max-w-xl">
+          <h2 class="display-h2 font-display font-bold text-3xl sm:text-4xl text-ocean-navy leading-tight">
+            How ClearPort works in 3 clear steps
           </h2>
-          <p class="text-sm text-slate-200 leading-relaxed">
-            Multimodal foundation models excel at reading stamped PDFs and searching live port bulletins — not executing cent-level Decimal tolerance bounds or strict ICC rule invariants.
+          <p class="text-base text-slate-600 leading-relaxed">
+            No ERP integration or complex onboarding. Drop your shipping PDFs and get instant clarity across documents, routes, and costs.
           </p>
         </div>
 
-        <div class="overflow-x-auto rounded-lg border border-white/15 bg-harbor/85">
-          <table class="w-full text-left border-collapse text-xs sm:text-sm">
-            <thead>
-              <tr class="border-b border-white/15 font-mono text-[11px] uppercase tracking-wider text-slate-300">
-                <th class="p-3.5">Failure Mode</th>
-                <th class="p-3.5">Pure LLM Prompt Wrapper</th>
-                <th class="p-3.5 text-amber-300">ClearPort AI 2-Layer Hybrid</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-white/10">
-              <tr>
-                <td class="p-3.5 font-semibold text-white">Tolerance boundary (exact .00 vs .01)</td>
-                <td class="p-3.5 text-slate-300">Probabilistic float guessing; inconsistent at cent edges</td>
-                <td class="p-3.5 text-emerald-200 font-mono text-xs">Exact Python Decimal quantize(0.01)</td>
-              </tr>
-              <tr>
-                <td class="p-3.5 font-semibold text-white">21-day presentation cutoff math</td>
-                <td class="p-3.5 text-slate-300">Frequent off-by-one calendar &amp; month-end errors</td>
-                <td class="p-3.5 text-emerald-200 font-mono text-xs">min(bl_date + timedelta(days), lc_expiry)</td>
-              </tr>
-              <tr>
-                <td class="p-3.5 font-semibold text-white">Non-trade PDF uploads (resume / blank)</td>
-                <td class="p-3.5 text-slate-300">Hallucinates fake LC fields or crashes with HTTP 500</td>
-                <td class="p-3.5 text-emerald-200 font-mono text-xs">Explicit HTTP 422 Non-Trade Document Guard</td>
-              </tr>
-              <tr>
-                <td class="p-3.5 font-semibold text-white">Document retention &amp; model spikes</td>
-                <td class="p-3.5 text-slate-300">Stored by default; crashes on transient 429/503</td>
-                <td class="p-3.5 text-emerald-200 font-mono text-xs">store=False · exponential backoff + fallback chain</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <a href="/workbench" data-nav="/workbench" class="card-surface hover:border-brand p-7 flex flex-col justify-between gap-6 transition-colors">
+            <div class="space-y-3">
+              <div class="w-10 h-10 rounded-lg bg-brand-soft text-brand flex items-center justify-center font-display font-bold text-base">1</div>
+              <h3 class="font-display font-bold text-lg text-ocean-navy">Drop your shipping PDFs</h3>
+              <p class="text-sm text-slate-600 leading-relaxed">
+                Upload your Letter of Credit, Commercial Invoice, Packing List, and Ocean Bill of Lading in seconds — or explore our pre-loaded Pune to Rotterdam shipment.
+              </p>
+            </div>
+            <span class="text-xs font-medium text-emerald-700">✓ Zero document retention &middot; Instant PDF check</span>
+          </a>
+
+          <a href="/ports" data-nav="/ports" class="card-surface hover:border-brand p-7 flex flex-col justify-between gap-6 transition-colors">
+            <div class="space-y-3">
+              <div class="w-10 h-10 rounded-lg bg-brand-soft text-brand flex items-center justify-center font-display font-bold text-base">2</div>
+              <h3 class="font-display font-bold text-lg text-ocean-navy">Fix issues &amp; check live routes</h3>
+              <p class="text-sm text-slate-600 leading-relaxed">
+                Correct late dates, weight mismatches, omitted grades, or HS conflicts inline, and check live Red Sea, Suez, and port congestion advisories.
+              </p>
+            </div>
+            <span class="text-xs font-medium text-emerald-700">✓ Exact banking rules &middot; Live web route updates</span>
+          </a>
+
+          <a href="/tracker" data-nav="/tracker" class="card-surface hover:border-brand p-7 flex flex-col justify-between gap-6 transition-colors">
+            <div class="space-y-3">
+              <div class="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center font-display font-bold text-base">3</div>
+              <h3 class="font-display font-bold text-lg text-ocean-navy">Ship on time &amp; protect every margin</h3>
+              <p class="text-sm text-slate-600 leading-relaxed">
+                Download a bank-ready compliance PDF report, send ready-made amendment notices, track all 6 stages to arrival, and recover every rupee of duty remission.
+              </p>
+            </div>
+            <span class="text-xs font-medium text-emerald-700">✓ Bank-ready PDF report &middot; Shared buyer/seller checklist</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Aerial Container Ship — Where You Save Money on Every Container (100% Live Computed Figures) -->
+    <section class="photo-corridor-vessel text-white">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24 space-y-10">
+        <div class="space-y-3 max-w-2xl">
+          <h2 class="display-h2 font-display font-bold text-3xl sm:text-4xl leading-tight">
+            Where you save money on every container
+          </h2>
+          <p class="text-base text-slate-200 leading-relaxed">
+            Hidden trade fees quietly erode margins across every ocean shipment. Here is the live cost impact calculated for your active ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)} consignment (${fmtMoneyWhole(c.amount, c.currency)}).
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div class="rounded-xl bg-ocean-deep/75 border border-white/15 p-6 space-y-2">
+            <span class="text-xs font-medium text-emerald-300 block">Bank Discrepancy Fees</span>
+            <p class="font-display font-bold text-3xl text-white tabular-nums">${eff ? fmtMoneyWhole(eff.bankFee, "USD") : "$0"}</p>
+            <p class="text-xs text-slate-300 leading-relaxed">Avoided per Letter of Credit presentation by catching mismatched clauses before bank submission.</p>
+          </div>
+
+          <div class="rounded-xl bg-ocean-deep/75 border border-white/15 p-6 space-y-2">
+            <span class="text-xs font-medium text-emerald-300 block">RoDTEP Duty Remission</span>
+            <p class="font-display font-bold text-3xl text-white tabular-nums">${eff ? fmtMoneyWhole(eff.rodtepRisk, "USD") : "$0"}</p>
+            <p class="text-xs text-slate-300 leading-relaxed">Export duty credit protected on your Indian Shipping Bill by verifying 8-digit HS &amp; RoDTEP intent.</p>
+          </div>
+
+          <div class="rounded-xl bg-ocean-deep/75 border border-white/15 p-6 space-y-2">
+            <span class="text-xs font-medium text-sky-300 block">Demurrage Avoided (${state.routeIntelForm.delay_days}d hold)</span>
+            <p class="font-display font-bold text-3xl text-white tabular-nums">${fmtInr(liveDem.totalInr)}</p>
+            <p class="text-xs text-slate-300 leading-relaxed">Estimated port storage, container detention, and LC delay penalty prevented (~${fmtMoneyWhole(liveDem.totalUsd, "USD")}).</p>
+          </div>
+
+          <div class="rounded-xl bg-ocean-deep/75 border border-white/15 p-6 space-y-2">
+            <span class="text-xs font-medium text-sky-300 block">Verified Marine Cover (110%)</span>
+            <p class="font-display font-bold text-3xl text-white tabular-nums">${fmtMoneyWhole(insuredCover, c.currency)}</p>
+            <p class="text-xs text-slate-300 leading-relaxed">Exact minimum insured value under UCP 600 rules so cargo claims are never under-insured.</p>
+          </div>
+        </div>
+
+        <!-- Crisp White Closing CTA Banner -->
+        <div class="bg-white rounded-xl p-7 sm:p-8 text-slate-900 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 shadow-xl">
+          <div class="space-y-1">
+            <h3 class="font-display font-bold text-xl sm:text-2xl text-ocean-navy">Ready to ship with complete clarity?</h3>
+            <p class="text-sm text-slate-600">Audit your next shipment in seconds, fix mismatches inline, and track every port milestone.</p>
+          </div>
+          <div class="flex flex-wrap gap-3 shrink-0">
+            <a href="/workbench" data-nav="/workbench" class="btn-tactile inline-flex items-center justify-center min-h-[46px] px-5 rounded-lg bg-brand hover:bg-brand-hover text-white text-sm font-semibold">
+              Audit your documents
+            </a>
+            <a href="/tracker" data-nav="/tracker" class="btn-tactile inline-flex items-center justify-center min-h-[46px] px-5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-sm font-semibold">
+              Track live shipment
+            </a>
+          </div>
         </div>
       </div>
     </section>
@@ -1469,7 +1712,250 @@ function viewOverview() {
 }
 
 // ---------------------------------------------------------------------------
-// VIEW 2: /workbench (3-Pane Console + Inline Fix & Re-Audit + PDF Report)
+// VIEW 2: /tracker (Complete End-to-End 6-Stage Buyer & Seller Shipment Tracker)
+// ---------------------------------------------------------------------------
+
+function viewTracker() {
+  const report = state.report;
+  const eff = getEffectiveMetrics();
+  if (!report || !eff) {
+    return `<div class="max-w-5xl mx-auto px-4 py-12"><div class="card-surface p-8 text-center space-y-3"><p class="text-sm text-slate-600">Loading active shipment tracker…</p><progress class="pipeline-progress" aria-label="Loading shipment"></progress></div></div>`;
+  }
+
+  const c = deriveCorridor(report);
+  const stages = buildLifecycleStages(report, eff, c);
+  const selIdx = Math.max(0, Math.min(stages.length - 1, state.trackerStage));
+  const activeStage = stages[selIdx];
+  const liveDem = computeClientDemurrage(state.routeIntelForm);
+  const docsClean = eff.status === "CLEAR";
+  const isSeller = state.role === "seller";
+
+  const checklist = isSeller
+    ? [
+        { done: !eff.active.some((d) => d.id === "UCP-001"), label: `Ship cargo on or before LC deadline (${c.latestShipDate})`, fixTab: "reaudit" },
+        { done: !eff.active.some((d) => d.id === "UCP-005"), label: "Match Commercial Invoice goods description to LC specifications", fixTab: "reaudit" },
+        { done: !eff.active.some((d) => d.id === "UCP-006A"), label: "Verify Packing List and Bill of Lading gross weight match exactly", fixTab: "reaudit" },
+        { done: !eff.active.some((d) => d.id === "IND-001" || d.id === "IND-002"), label: `Confirm 8-digit HS code (${c.hsCode}) and print RoDTEP claim on invoice`, fixTab: "reaudit" },
+        { done: Boolean(state.routeIntelResult), label: `Check live port congestion at ${c.originShort} & ${c.destShort}`, href: "/ports" },
+      ]
+    : [
+        { done: docsClean, label: "Verify supplier documents pass all 20 UCP 600 banking checks before payment", href: "/workbench" },
+        { done: !eff.active.some((d) => d.id === "UCP-007E"), label: "Confirm Ocean Bill of Lading is stamped Clean On Board", href: "/workbench" },
+        { done: !eff.active.some((d) => d.id === "UCP-007D"), label: `Confirm freight terms (${c.freightTerms}) align with ${c.incotermCode}`, href: "/savings" },
+        { done: Boolean(state.routeIntelResult), label: `Review live ${c.midpointLabel} / ${c.destShort} congestion & demurrage exposure`, href: "/ports" },
+        { done: Boolean(state.advisoryResult), label: `Verify 110% marine cargo insurance (${fmtMoneyWhole(c.amount * 1.1, c.currency)}) & destination duties`, href: "/savings" },
+      ];
+
+  return `
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+      <!-- Shipment Command Header -->
+      <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div class="space-y-1.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${docsClean ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}">
+              ${docsClean ? "Cleared for Transit & Settlement" : `Hold at Stage 2 · ${eff.active.length} Document Issue(s)`}
+            </span>
+            <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-brand-soft text-brand">
+              Viewing as ${isSeller ? "Exporter (Seller)" : "Importer (Buyer)"}
+            </span>
+          </div>
+          <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">
+            ${escapeHtml(c.originShort)} to ${escapeHtml(c.destShort)} — Complete Shipment Tracker
+          </h1>
+          <p class="text-sm text-slate-600">
+            ${escapeHtml(c.beneficiaryShort)} to ${escapeHtml(c.applicantShort)} &middot; LC <span class="font-mono text-ocean-navy">${escapeHtml(c.lcNumber)}</span> &middot; <span class="font-mono tabular-nums text-ocean-navy">${fmtMoney(c.amount, c.currency)}</span>
+          </p>
+        </div>
+
+        <div class="no-print flex flex-wrap gap-2">
+          <button type="button" data-quick-scenario="${docsClean ? "trapped" : "clean"}" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">
+            ${docsClean ? "Load 4-Issue Sample" : "Preview Cleared Shipment"}
+          </button>
+          <button type="button" data-download-pdf ${state.pdfExportBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+            ${state.pdfExportBusy ? "Generating PDF…" : "Download PDF Report"}
+          </button>
+        </div>
+      </div>
+
+      <!-- Interactive 6-Stage End-to-End Port-to-Door Stepper -->
+      <section class="card-surface p-5 sm:p-6 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="font-display font-bold text-base text-ocean-navy">End-to-End Shipment Lifecycle (Click any stage to inspect)</h2>
+          <span class="text-xs font-mono text-slate-500 tabular-nums">Presentation Cutoff: ${escapeHtml(report.presentation_deadline || "—")}</span>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          ${stages
+            .map((st, idx) => {
+              const selected = idx === selIdx;
+              const dotCls =
+                st.state === "done"
+                  ? "bg-emerald-600"
+                  : st.state === "hold"
+                  ? "bg-red-600"
+                  : st.state === "active"
+                  ? "bg-brand"
+                  : st.state === "warn"
+                  ? "bg-amber-500"
+                  : "bg-slate-300";
+              return `
+                <button type="button" data-tracker-stage="${idx}" class="btn-tactile text-left p-3.5 rounded-lg border transition-colors ${
+                  selected ? "border-brand bg-brand-soft/60" : "border-hairline bg-white hover:border-slate-300"
+                }">
+                  <div class="flex items-center justify-between gap-1.5 mb-2">
+                    <span class="w-2.5 h-2.5 rounded-full ${dotCls}"></span>
+                    <span class="text-[11px] font-medium text-slate-500">Step ${idx + 1}</span>
+                  </div>
+                  <p class="font-display font-semibold text-xs sm:text-sm text-ocean-navy truncate">${escapeHtml(st.short)}</p>
+                  <p class="text-[11px] mt-0.5 truncate ${
+                    st.state === "done" ? "text-emerald-700" : st.state === "hold" ? "text-red-700" : st.state === "warn" ? "text-amber-700" : "text-slate-500"
+                  }">${escapeHtml(st.badge)}</p>
+                </button>`;
+            })
+            .join("")}
+        </div>
+
+        <!-- Active Stage Detail Drawer -->
+        <div class="rounded-xl bg-mist border border-hairline p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+          <div class="lg:col-span-8 space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="font-display font-bold text-lg text-ocean-navy">${escapeHtml(activeStage.title)}</h3>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                activeStage.state === "done"
+                  ? "bg-emerald-100 text-emerald-800"
+                  : activeStage.state === "hold"
+                  ? "bg-red-100 text-red-800"
+                  : activeStage.state === "warn"
+                  ? "bg-amber-100 text-amber-800"
+                  : "bg-brand-soft text-brand"
+              }">${escapeHtml(activeStage.badge)}</span>
+            </div>
+            <p class="text-sm text-slate-700 leading-relaxed max-w-[65ch]">${escapeHtml(activeStage.summary)}</p>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+              ${activeStage.metrics
+                .map(
+                  ([k, v]) => `
+                <div class="bg-white border border-hairline rounded-lg p-3">
+                  <span class="text-[11px] text-slate-500 block">${escapeHtml(k)}</span>
+                  <span class="font-mono font-semibold text-xs text-ocean-navy tabular-nums">${escapeHtml(v)}</span>
+                </div>`
+                )
+                .join("")}
+            </div>
+          </div>
+          <div class="lg:col-span-4 flex lg:justify-end">
+            <button type="button" id="tracker-stage-cta" class="btn-tactile w-full lg:w-auto min-h-[44px] px-5 rounded-lg bg-brand hover:bg-brand-hover text-white text-sm font-semibold">
+              ${escapeHtml(activeStage.ctaLabel)}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Bottom Split: Live Ocean Route Map + Role Action Checklist & Cost Savings -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div class="lg:col-span-7 space-y-6">
+          <!-- Interactive Maritime Route Card -->
+          <div class="rounded-xl bg-ocean-navy text-white p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="font-display font-bold text-base">Live Ocean Corridor Map</h2>
+                <p class="text-xs text-slate-300">${escapeHtml(c.originRaw)} to ${escapeHtml(c.destRaw)} via ${escapeHtml(c.midpointLabel)}</p>
+              </div>
+              <a href="/ports" data-nav="/ports" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center">
+                Live Port &amp; Route Intel
+              </a>
+            </div>
+            <div class="rounded-lg bg-ocean-deep/80 border border-white/10 p-3">
+              ${renderCorridorSvgHtml(eff, report)}
+            </div>
+          </div>
+
+          <!-- Shared Buyer / Seller Action Checklist -->
+          <div class="card-surface p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="font-display font-bold text-base text-ocean-navy">
+                ${isSeller ? "Exporter (Seller) Action Checklist" : "Importer (Buyer) Action Checklist"}
+              </h2>
+              <button type="button" data-set-role="${isSeller ? "buyer" : "seller"}" class="text-xs font-semibold text-brand hover:underline">
+                Switch to ${isSeller ? "Buyer" : "Seller"} view
+              </button>
+            </div>
+            <ul class="divide-y divide-hairline">
+              ${checklist
+                .map(
+                  (item) => `
+                <li class="py-3 flex items-center justify-between gap-3 text-sm">
+                  <div class="flex items-start gap-3 min-w-0">
+                    <span class="w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 text-xs font-bold ${
+                      item.done ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"
+                    }">${item.done ? "✓" : "•"}</span>
+                    <span class="${item.done ? "text-slate-500 line-through" : "text-slate-800"}">${escapeHtml(item.label)}</span>
+                  </div>
+                  ${
+                    item.done
+                      ? `<span class="text-xs font-medium text-emerald-700 shrink-0">Done</span>`
+                      : item.fixTab
+                      ? `<button type="button" data-jump-wb-tab="${item.fixTab}" class="text-xs font-semibold text-brand hover:underline shrink-0">Fix now</button>`
+                      : `<a href="${item.href}" data-nav="${item.href}" class="text-xs font-semibold text-brand hover:underline shrink-0">Open</a>`
+                  }
+                </li>`
+                )
+                .join("")}
+            </ul>
+          </div>
+        </div>
+
+        <!-- Right Cost-Savings Ledger -->
+        <aside class="lg:col-span-5 card-surface p-6 space-y-5">
+          <div>
+            <h2 class="font-display font-bold text-base text-ocean-navy">Where This Shipment Saves Cost</h2>
+            <p class="text-xs text-slate-600 mt-1">Direct fees, duty credits, and port penalties calculated from your active documents and route assumptions.</p>
+          </div>
+          <div class="space-y-3 text-sm">
+            <div class="p-3.5 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-3">
+              <div>
+                <p class="font-semibold text-ocean-navy">Bank Discrepancy Fees</p>
+                <p class="text-xs text-slate-500">Eliminated by fixing LC mismatches pre-submission</p>
+              </div>
+              <span class="font-mono font-bold text-ocean-navy tabular-nums">${fmtMoney(eff.bankFee, "USD")}</span>
+            </div>
+            <div class="p-3.5 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-3">
+              <div>
+                <p class="font-semibold text-ocean-navy">Indian RoDTEP Duty Credit</p>
+                <p class="text-xs text-slate-500">~1% remission protected via HS &amp; invoice clause</p>
+              </div>
+              <span class="font-mono font-bold text-emerald-700 tabular-nums">${fmtMoney(eff.rodtepRisk, "USD")}</span>
+            </div>
+            <div class="p-3.5 rounded-lg bg-mist border border-hairline flex items-center justify-between gap-3">
+              <div>
+                <p class="font-semibold text-ocean-navy">Port Demurrage &amp; Detention (${state.routeIntelForm.delay_days}d)</p>
+                <p class="text-xs text-slate-500">Estimated savings by avoiding customs/berth hold</p>
+              </div>
+              <span class="font-mono font-bold text-ocean-navy tabular-nums">${fmtInr(liveDem.totalInr)}</span>
+            </div>
+            <div class="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3">
+              <div>
+                <p class="font-semibold text-emerald-950">Total Potential Savings</p>
+                <p class="text-xs text-emerald-800">Direct banking + customs + ${state.routeIntelForm.delay_days}d delay risk</p>
+              </div>
+              <span class="font-mono font-bold text-base text-emerald-800 tabular-nums">${fmtMoneyWhole(eff.totalExposure + liveDem.totalUsd, "USD")}</span>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5 pt-2">
+            <a href="/ports" data-nav="/ports" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold inline-flex items-center justify-center">
+              Adjust Delay Days
+            </a>
+            <a href="/savings" data-nav="/savings" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-ocean-navy hover:bg-ocean-slate text-white text-xs font-semibold inline-flex items-center justify-center">
+              Optimize Insurance
+            </a>
+          </div>
+        </aside>
+      </div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// VIEW 3: /workbench (Clean Enterprise Document Audit, Inline Fix & PDF Export)
 // ---------------------------------------------------------------------------
 
 function renderWorkbenchDocPanel(eff) {
@@ -1478,9 +1964,7 @@ function renderWorkbenchDocPanel(eff) {
 
   if (tab === "reaudit") {
     const d = state.reauditDraft;
-    if (!d) {
-      return `<div class="p-6 text-sm text-slate-600">Load or upload an export packet first to edit extracted fields and run closed-loop re-verification.</div>`;
-    }
+    if (!d) return `<div class="p-6 text-sm text-slate-600">Load or upload shipment PDFs first to edit fields inline.</div>`;
     const maxAllowed = computeOverdrawEdgeAmount(d) - 0.01;
     const hasLc = Boolean(d.baseBundle?.letter_of_credit);
     const hasInv = Boolean(d.baseBundle?.commercial_invoice);
@@ -1488,100 +1972,94 @@ function renderWorkbenchDocPanel(eff) {
     const hasBl = Boolean(d.baseBundle?.bill_of_lading);
 
     return `
-      <div class="space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-md bg-navy-soft border border-ledger">
+      <div class="space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 p-4 rounded-lg bg-brand-soft border border-brand-border">
           <div class="space-y-0.5">
-            <p class="font-mono text-[10px] uppercase tracking-wider font-semibold text-brass-text">Closed-Loop Fix &amp; Re-Audit (POST /api/reaudit)</p>
-            <p class="text-xs text-slate-700">Edit any extracted field below and run instant pure-Python UCP 600 verification to flip status from <strong>REJECT_RISK</strong> to <strong>CLEAR</strong>.</p>
+            <h3 class="font-display font-semibold text-sm text-ocean-navy">Fix Document Discrepancies Inline</h3>
+            <p class="text-xs text-slate-700">Correct any mismatched date, weight, description, HS code, or RoDTEP flag and re-verify instantly.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button type="button" id="ra-autofill-clean" class="btn-tactile min-h-[38px] px-3 rounded border border-navy bg-white hover:bg-paper text-navy text-xs font-semibold">Auto-Fill Compliant Values</button>
-            <button type="button" id="ra-submit" ${state.reauditBusy ? "disabled" : ""} class="btn-tactile min-h-[40px] px-4 rounded bg-brass-text hover:bg-brass-hover text-white text-xs font-semibold">
-              ${state.reauditBusy ? "Re-Verifying…" : "Re-Verify Bundle Now"}
+            <button type="button" id="ra-autofill-clean" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">
+              Auto-Fill Compliant Values
+            </button>
+            <button type="button" id="ra-submit" ${state.reauditBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+              ${state.reauditBusy ? "Re-Verifying…" : "Re-Verify Shipment"}
             </button>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs font-mono">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
           ${
             hasBl
               ? `
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-              <span class="text-slate-700 font-semibold block">B/L Shipped On Board Date ${hasLc ? `(LC ≤ ${escapeHtml(d.lc_latest_shipment)})` : ""}</span>
-              <input id="ra-bl-date" type="date" value="${escapeHtml(d.bl_shipped_date)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+              <span class="text-slate-700 font-medium block">B/L Shipped On Board Date ${hasLc ? `(LC ≤ ${escapeHtml(d.lc_latest_shipment)})` : ""}</span>
+              <input id="ra-bl-date" type="date" value="${escapeHtml(d.bl_shipped_date)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs" />
             </label>
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-              <span class="text-slate-700 font-semibold block">B/L Gross Weight kg ${hasPl ? `(PL: ${escapeHtml(d.pl_gross_weight)})` : ""}</span>
-              <input id="ra-bl-wt" type="number" min="0" step="0.01" value="${escapeHtml(d.bl_gross_weight)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs tabular-nums" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+              <span class="text-slate-700 font-medium block">B/L Gross Weight (kg) ${hasPl ? `· PL: ${escapeHtml(d.pl_gross_weight)}` : ""}</span>
+              <input id="ra-bl-wt" type="number" min="0" step="0.01" value="${escapeHtml(d.bl_gross_weight)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
             </label>
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-              <span class="text-slate-700 font-semibold block">B/L Package Count ${hasPl ? `(PL: ${escapeHtml(d.pl_packages)})` : ""}</span>
-              <input id="ra-bl-pkgs" type="number" step="1" min="0" value="${escapeHtml(d.bl_packages)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs tabular-nums" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+              <span class="text-slate-700 font-medium block">B/L Package Count ${hasPl ? `· PL: ${escapeHtml(d.pl_packages)}` : ""}</span>
+              <input id="ra-bl-pkgs" type="number" step="1" min="0" value="${escapeHtml(d.bl_packages)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
             </label>
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-              <span class="text-slate-700 font-semibold block">B/L Freight Terms</span>
-              <input id="ra-bl-freight" type="text" value="${escapeHtml(d.bl_freight)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+              <span class="text-slate-700 font-medium block">B/L Freight Terms</span>
+              <input id="ra-bl-freight" type="text" value="${escapeHtml(d.bl_freight)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs" />
             </label>`
               : ""
           }
           ${
             hasPl
               ? `
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-              <span class="text-slate-700 font-semibold block">Packing List Gross Weight kg</span>
-              <input id="ra-pl-wt" type="number" min="0" step="0.01" value="${escapeHtml(d.pl_gross_weight)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs tabular-nums" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+              <span class="text-slate-700 font-medium block">Packing List Gross Weight (kg)</span>
+              <input id="ra-pl-wt" type="number" min="0" step="0.01" value="${escapeHtml(d.pl_gross_weight)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
             </label>
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-              <span class="text-slate-700 font-semibold block">Packing List 8-Digit ITC-HS</span>
-              <input id="ra-pl-hs" type="text" value="${escapeHtml(d.pl_hs)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+              <span class="text-slate-700 font-medium block">Packing List 8-Digit HS Code</span>
+              <input id="ra-pl-hs" type="text" value="${escapeHtml(d.pl_hs)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs" />
             </label>`
               : ""
           }
           ${
             hasInv
               ? `
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-              <span class="text-slate-700 font-semibold block">Invoice Total Amount (Cap: ${maxAllowed.toFixed(2)})</span>
-              <input id="ra-inv-amt" type="number" min="0" step="0.01" value="${escapeHtml(d.invoice_amount)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs tabular-nums" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+              <span class="text-slate-700 font-medium block">Invoice Amount (Max: ${maxAllowed.toFixed(2)})</span>
+              <input id="ra-inv-amt" type="number" min="0" step="0.01" value="${escapeHtml(d.invoice_amount)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
             </label>
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-              <span class="text-slate-700 font-semibold block">Invoice Gross Weight kg</span>
-              <input id="ra-inv-wt" type="number" min="0" step="0.01" value="${escapeHtml(d.inv_gross_weight)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs tabular-nums" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+              <span class="text-slate-700 font-medium block">Invoice Gross Weight (kg)</span>
+              <input id="ra-inv-wt" type="number" min="0" step="0.01" value="${escapeHtml(d.inv_gross_weight)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
             </label>
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-              <span class="text-slate-700 font-semibold block">Invoice 8-Digit ITC-HS ${hasLc ? `(LC: ${escapeHtml(d.lc_hs)})` : ""}</span>
-              <input id="ra-inv-hs" type="text" value="${escapeHtml(d.inv_hs)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+              <span class="text-slate-700 font-medium block">Invoice 8-Digit HS Code ${hasLc ? `· LC: ${escapeHtml(d.lc_hs)}` : ""}</span>
+              <input id="ra-inv-hs" type="text" value="${escapeHtml(d.inv_hs)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs" />
             </label>
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-              <span class="text-slate-700 font-semibold block">Invoice Incoterm ${hasLc ? `(LC: ${escapeHtml(d.lc_incoterm)})` : ""}</span>
-              <input id="ra-inv-incoterm" type="text" value="${escapeHtml(d.inv_incoterm)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+              <span class="text-slate-700 font-medium block">Invoice Incoterm ${hasLc ? `· LC: ${escapeHtml(d.lc_incoterm)}` : ""}</span>
+              <input id="ra-inv-incoterm" type="text" value="${escapeHtml(d.inv_incoterm)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs" />
             </label>
-            <label class="space-y-1 bg-paper p-3 rounded border border-ledger sm:col-span-2">
-              <span class="text-slate-700 font-semibold block">Invoice Goods Description ${hasLc ? `— Required LC 45A: "${escapeHtml(d.lc_goods)}"` : ""}</span>
-              <input id="ra-inv-goods" type="text" value="${escapeHtml(d.inv_goods)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs" />
+            <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline sm:col-span-2">
+              <span class="text-slate-700 font-medium block">Invoice Goods Description ${hasLc ? `(Required by LC: "${escapeHtml(d.lc_goods)}")` : ""}</span>
+              <input id="ra-inv-goods" type="text" value="${escapeHtml(d.inv_goods)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs" />
             </label>`
               : ""
           }
-          <label class="space-y-1 bg-paper p-3 rounded border border-ledger">
-            <span class="text-slate-700 font-semibold block">Audit Reference Date (Art. 14c)</span>
-            <input id="ra-audit-date" type="date" value="${escapeHtml(d.audit_date)}" class="w-full min-h-[40px] px-2.5 rounded bg-white border border-ledger text-slate-900 text-base sm:text-xs" />
+          <label class="space-y-1.5 bg-mist p-3.5 rounded-lg border border-hairline">
+            <span class="text-slate-700 font-medium block">Bank Presentation Check Date</span>
+            <input id="ra-audit-date" type="date" value="${escapeHtml(d.audit_date)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-white border border-hairline text-slate-900 font-mono text-base sm:text-xs" />
           </label>
           ${
             hasInv
-              ? `
-            <label class="flex items-center gap-2.5 bg-paper p-3 rounded border border-ledger cursor-pointer">
-              <input id="ra-rodtep" type="checkbox" ${d.rodtep_present ? "checked" : ""} class="w-4 h-4 accent-amber-700" />
-              <span class="text-slate-800 font-semibold">RoDTEP Declaration Printed on Invoice</span>
-            </label>`
+              ? `<label class="flex items-center gap-2.5 bg-mist p-3.5 rounded-lg border border-hairline cursor-pointer"><input id="ra-rodtep" type="checkbox" ${d.rodtep_present ? "checked" : ""} class="w-4 h-4 accent-blue-600" /><span class="text-slate-800 font-medium">RoDTEP Declaration Printed on Invoice</span></label>`
               : ""
           }
           ${
             hasBl
-              ? `
-            <label class="flex items-center gap-2.5 bg-paper p-3 rounded border border-ledger cursor-pointer">
-              <input id="ra-clean" type="checkbox" ${d.bl_clean ? "checked" : ""} class="w-4 h-4 accent-amber-700" />
-              <span class="text-slate-800 font-semibold">Clean On Board B/L (UCP 600 Art. 27)</span>
-            </label>`
+              ? `<label class="flex items-center gap-2.5 bg-mist p-3.5 rounded-lg border border-hairline cursor-pointer"><input id="ra-clean" type="checkbox" ${d.bl_clean ? "checked" : ""} class="w-4 h-4 accent-blue-600" /><span class="text-slate-800 font-medium">Clean On Board Bill of Lading</span></label>`
               : ""
           }
         </div>
@@ -1598,15 +2076,15 @@ function renderWorkbenchDocPanel(eff) {
             ${docs
               .map(
                 (doc) => `
-              <button type="button" data-wb-pdf="${escapeHtml(doc.key)}" class="btn-tactile min-h-[38px] px-2.5 py-1 rounded font-mono text-xs border ${
-                activeDoc.key === doc.key ? "bg-navy text-white border-navy" : "bg-paper text-navy border-ledger hover:border-navy"
-              }">${escapeHtml(doc.isSample ? `${doc.short} ${doc.label.split(" ")[0]}` : doc.label)}</button>`
+              <button type="button" data-wb-pdf="${escapeHtml(doc.key)}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 py-1 rounded-lg text-xs font-medium border ${
+                activeDoc.key === doc.key ? "bg-ocean-navy text-white border-ocean-navy" : "bg-white text-ocean-navy border-hairline hover:border-brand"
+              }">${escapeHtml(doc.label)}</button>`
               )
               .join("")}
           </div>
-          <a href="${escapeHtml(activeDoc.url)}" target="_blank" rel="noopener" class="text-xs font-mono font-semibold text-navy underline hover:text-brass-text">Open full tab ↗</a>
+          <a href="${escapeHtml(activeDoc.url)}" target="_blank" rel="noopener" class="text-xs font-semibold text-brand hover:underline">Open in new tab</a>
         </div>
-        <iframe src="${escapeHtml(activeDoc.url)}" title="PDF Preview: ${escapeHtml(activeDoc.key)}" class="w-full h-[520px] rounded-md border border-ledger bg-slate-100"></iframe>
+        <iframe src="${escapeHtml(activeDoc.url)}" title="PDF Preview: ${escapeHtml(activeDoc.key)}" class="w-full h-[540px] rounded-lg border border-hairline bg-slate-100"></iframe>
       </div>`;
   }
 
@@ -1615,36 +2093,36 @@ function renderWorkbenchDocPanel(eff) {
     const lc = b.letter_of_credit, inv = b.commercial_invoice, pl = b.packing_list, bl = b.bill_of_lading;
     const ids = new Set(eff.active.map((d) => d.id));
     const rows = [
-      ["Document No.", lc?.lc_number, inv?.invoice_number, pl?.packing_list_number, bl?.bl_number, false],
-      ["Shipment / Expiry", lc ? `Ship <= ${lc.latest_shipment_date}\nExp: ${lc.expiry_date}` : "—", inv?.invoice_date, "—", bl ? `On Board: ${bl.shipped_on_board_date}` : "—", ids.has("UCP-001") || ids.has("UCP-002")],
+      ["Document Number", lc?.lc_number, inv?.invoice_number, pl?.packing_list_number, bl?.bl_number, false],
+      ["Shipment / Expiry", lc ? `Ship ≤ ${lc.latest_shipment_date}\nExpiry: ${lc.expiry_date}` : "—", inv?.invoice_date, "—", bl ? `On Board: ${bl.shipped_on_board_date}` : "—", ids.has("UCP-001") || ids.has("UCP-002")],
       ["Amount & Terms", lc ? `${fmtMoney(lc.max_amount, lc.currency)} (±${lc.tolerance_pct}%)` : "—", inv ? fmtMoney(inv.total_amount, inv.currency) : "—", "—", bl?.freight_terms, ids.has("UCP-004A") || ids.has("UCP-004B") || ids.has("UCP-007D")],
-      ["Goods Spec (45A)", lc?.goods_description, inv?.goods_description, pl?.goods_description, bl?.goods_description, ids.has("UCP-005")],
-      ["Gross / Net Wt.", lc ? "Per PL & B/L" : "—", inv ? `G: ${inv.gross_weight_kg} kg\nN: ${inv.net_weight_kg} kg` : "—", pl ? `G: ${pl.gross_weight_kg} kg\nN: ${pl.net_weight_kg} kg` : "—", bl ? `G: ${bl.gross_weight_kg} kg` : "—", ids.has("UCP-006A") || ids.has("UCP-006C") || ids.has("UCP-006D")],
-      ["Package Tally", lc ? "Per PL" : "—", inv?.quantity, pl ? `${pl.total_packages} pkgs` : "—", bl ? `${bl.total_packages} pkgs` : "—", ids.has("UCP-006B")],
-      ["Ports & Incoterm", lc ? `${lc.incoterm}\n${lc.port_of_loading} → ${lc.port_of_discharge}` : "—", inv?.incoterm, "—", bl ? `${bl.port_of_loading} → ${bl.port_of_discharge}` : "—", ids.has("UCP-007A") || ids.has("UCP-007B") || ids.has("UCP-007C")],
-      ["8-Digit ITC-HS", lc?.hs_code, inv?.hs_code, pl?.hs_code, "—", ids.has("IND-001") || ids.has("IND-001A")],
-      ["RoDTEP Claim", lc ? "Clause 47A" : "—", inv ? (inv.rodtep_declaration_present ? "PRESENT" : "MISSING") : "—", "N/A", "N/A", ids.has("IND-002")],
+      ["Goods Description", lc?.goods_description, inv?.goods_description, pl?.goods_description, bl?.goods_description, ids.has("UCP-005")],
+      ["Gross / Net Weight", lc ? "Must match PL & B/L" : "—", inv ? `Gross: ${inv.gross_weight_kg} kg\nNet: ${inv.net_weight_kg} kg` : "—", pl ? `Gross: ${pl.gross_weight_kg} kg\nNet: ${pl.net_weight_kg} kg` : "—", bl ? `Gross: ${bl.gross_weight_kg} kg` : "—", ids.has("UCP-006A") || ids.has("UCP-006C") || ids.has("UCP-006D")],
+      ["Package Count", lc ? "Must match PL" : "—", inv?.quantity, pl ? `${pl.total_packages} pkgs` : "—", bl ? `${bl.total_packages} pkgs` : "—", ids.has("UCP-006B")],
+      ["Ports & Incoterm", lc ? `${lc.incoterm}\n${lc.port_of_loading} to ${lc.port_of_discharge}` : "—", inv?.incoterm, "—", bl ? `${bl.port_of_loading} to ${bl.port_of_discharge}` : "—", ids.has("UCP-007A") || ids.has("UCP-007B") || ids.has("UCP-007C")],
+      ["8-Digit HS Code", lc?.hs_code, inv?.hs_code, pl?.hs_code, "—", ids.has("IND-001") || ids.has("IND-001A")],
+      ["RoDTEP Claim", lc ? "Required on Invoice" : "—", inv ? (inv.rodtep_declaration_present ? "Present" : "Missing") : "—", "N/A", "N/A", ids.has("IND-002")],
     ];
     return `
-      <div class="overflow-x-auto border border-ledger rounded-md">
+      <div class="overflow-x-auto border border-hairline rounded-lg">
         <table class="w-full text-left border-collapse text-xs">
           <thead>
-            <tr class="bg-navy text-white font-mono">
-              <th class="p-2.5">Field</th><th class="p-2.5">LC (MT700)</th><th class="p-2.5">Invoice</th><th class="p-2.5">Packing List</th><th class="p-2.5">B/L</th>
+            <tr class="bg-mist border-b border-hairline text-ocean-navy font-semibold">
+              <th class="p-3">Field</th><th class="p-3">Letter of Credit</th><th class="p-3">Invoice</th><th class="p-3">Packing List</th><th class="p-3">Bill of Lading</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-ledger">
+          <tbody class="divide-y divide-hairline">
             ${rows
               .map(
                 ([lbl, c1, c2, c3, c4, bad]) => `
                 <tr class="${bad ? "bg-red-50/60" : "bg-white"} align-top">
-                  <td class="p-2.5 font-semibold text-navy whitespace-nowrap">
-                    <span class="inline-block w-2 h-2 rounded-full ${bad ? "bg-red-600" : "bg-emerald-600"} mr-1.5"></span>${escapeHtml(lbl)}
+                  <td class="p-3 font-semibold text-ocean-navy whitespace-nowrap">
+                    <span class="inline-block w-2 h-2 rounded-full ${bad ? "bg-red-600" : "bg-emerald-600"} mr-2"></span>${escapeHtml(lbl)}
                   </td>
-                  <td class="p-2.5 font-mono whitespace-pre-line">${escapeHtml(c1 || "—")}</td>
-                  <td class="p-2.5 font-mono whitespace-pre-line">${escapeHtml(c2 || "—")}</td>
-                  <td class="p-2.5 font-mono whitespace-pre-line">${escapeHtml(c3 || "—")}</td>
-                  <td class="p-2.5 font-mono whitespace-pre-line">${escapeHtml(c4 || "—")}</td>
+                  <td class="p-3 font-mono whitespace-pre-line text-slate-700">${escapeHtml(c1 || "—")}</td>
+                  <td class="p-3 font-mono whitespace-pre-line text-slate-700">${escapeHtml(c2 || "—")}</td>
+                  <td class="p-3 font-mono whitespace-pre-line text-slate-700">${escapeHtml(c3 || "—")}</td>
+                  <td class="p-3 font-mono whitespace-pre-line text-slate-700">${escapeHtml(c4 || "—")}</td>
                 </tr>`
               )
               .join("")}
@@ -1656,28 +2134,23 @@ function renderWorkbenchDocPanel(eff) {
   if (tab === "proofs") {
     const evals = report.rule_evaluations || [];
     return `
-      <div class="space-y-2">
-        <p class="text-xs text-slate-600">Complete proof trace returned by pure-Python <code class="font-mono text-navy">backend/verifier.py</code> (${report.rules_passed} passed of ${report.rules_checked} checked; ${evals.filter((e) => e.status === "SKIPPED").length} skipped).</p>
-        <div class="divide-y divide-ledger border border-ledger rounded-md overflow-hidden">
+      <div class="space-y-3">
+        <p class="text-xs text-slate-600">Complete banking and customs verification log: <strong>${report.rules_passed} passed</strong> of ${report.rules_checked} applicable checks.</p>
+        <div class="divide-y divide-hairline border border-hairline rounded-lg overflow-hidden">
           ${evals
             .map((e) => {
               const badge =
-                e.status === "FAIL"
-                  ? "bg-red-700 text-white"
-                  : e.status === "PASS"
-                  ? "bg-emerald-700 text-white"
-                  : "bg-slate-200 text-slate-700";
+                e.status === "FAIL" ? "bg-red-100 text-red-800" : e.status === "PASS" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600";
               return `
-                <div class="p-3 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div class="p-3.5 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded ${badge}">${escapeHtml(e.status)}</span>
-                      <span class="font-mono font-semibold text-navy">${escapeHtml(e.id)}</span>
-                      <span class="font-semibold text-slate-900">${escapeHtml(e.title)}</span>
+                      <span class="font-mono text-[11px] font-semibold px-2 py-0.5 rounded ${badge}">${escapeHtml(e.status)}</span>
+                      <span class="font-semibold text-ocean-navy">${escapeHtml(e.title)}</span>
                     </div>
                     <p class="text-slate-600 mt-1">${escapeHtml(e.detail)}</p>
                   </div>
-                  <span class="font-mono text-[10px] text-slate-600 shrink-0">${escapeHtml(e.standard_ref)}</span>
+                  <span class="font-mono text-[11px] text-slate-500 shrink-0">${escapeHtml(e.standard_ref)}</span>
                 </div>`;
             })
             .join("")}
@@ -1687,19 +2160,19 @@ function renderWorkbenchDocPanel(eff) {
 
   if (tab === "email") {
     const mailtoHref = `mailto:?subject=${encodeURIComponent(
-      `ClearPort AI Pre-Audit Action - LC ${report.extracted_bundle?.letter_of_credit?.lc_number || ""}`
+      `ClearPort Pre-Audit Action - LC ${report.extracted_bundle?.letter_of_credit?.lc_number || ""}`
     )}&body=${encodeURIComponent(eff.emailDraft)}`;
     return `
       <div class="space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-xs text-slate-600">Action-grouped by responsible owner (Exporter, Forwarder, Issuing Bank, CHA).</p>
+          <p class="text-xs text-slate-600">Ready-to-send correction instructions grouped by Exporter, Freight Forwarder, Issuing Bank, and CHA.</p>
           <div class="flex flex-wrap gap-2">
-            <button type="button" data-copy-text="email" class="btn-tactile min-h-[38px] px-3 rounded bg-navy text-white text-xs font-semibold">Copy Email</button>
-            <button type="button" id="wb-download-eml" class="btn-tactile min-h-[38px] px-3 rounded border border-ledger bg-paper hover:border-navy text-navy text-xs font-semibold">Download .eml</button>
-            <a href="${mailtoHref}" class="btn-tactile min-h-[38px] px-3 rounded border border-ledger bg-white hover:border-navy text-navy text-xs font-semibold inline-flex items-center">Open Mail ↗</a>
+            <button type="button" data-copy-text="email" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg bg-brand text-white text-xs font-semibold">Copy Email</button>
+            <button type="button" id="wb-download-eml" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">Download .eml</button>
+            <a href="${mailtoHref}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold inline-flex items-center">Open in Mail</a>
           </div>
         </div>
-        <pre class="code-scroll p-4 rounded-md bg-paper border border-ledger font-mono text-xs text-slate-900 whitespace-pre-wrap leading-relaxed max-h-[500px] overflow-auto">${escapeHtml(eff.emailDraft)}</pre>
+        <pre class="code-scroll p-4 rounded-lg bg-mist border border-hairline font-mono text-xs text-slate-800 whitespace-pre-wrap leading-relaxed max-h-[500px] overflow-auto">${escapeHtml(eff.emailDraft)}</pre>
       </div>`;
   }
 
@@ -1708,8 +2181,8 @@ function renderWorkbenchDocPanel(eff) {
     return `
       <div class="space-y-4">
         <div class="flex items-center justify-between gap-2">
-          <p class="text-xs text-slate-600">Structured Pydantic JSON + ${cites.length} verbatim PDF citations.</p>
-          <button type="button" data-copy-text="json" class="btn-tactile min-h-[38px] px-3 rounded border border-ledger bg-paper hover:border-navy text-navy text-xs font-semibold">Copy JSON</button>
+          <p class="text-xs text-slate-600">Structured fields extracted verbatim from your PDFs (${cites.length} page citations).</p>
+          <button type="button" data-copy-text="json" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">Copy JSON</button>
         </div>
         ${
           cites.length
@@ -1717,86 +2190,85 @@ function renderWorkbenchDocPanel(eff) {
                 ${cites
                   .map(
                     (c) => `
-                  <div class="min-w-0 p-2.5 rounded border border-ledger bg-paper text-xs space-y-1">
-                    <div class="flex justify-between font-mono text-[10px] text-navy"><span class="truncate font-semibold">${escapeHtml(c.document_name)}</span><span class="shrink-0">p.${c.page_number}</span></div>
-                    <p class="font-mono text-[10px] text-brass-text break-all">${escapeHtml(c.field_name)}</p>
-                    <p class="font-mono text-[11px] text-slate-700 break-words">"${escapeHtml(c.quote_snippet)}"</p>
+                  <div class="min-w-0 p-3 rounded-lg border border-hairline bg-mist text-xs space-y-1">
+                    <div class="flex justify-between font-mono text-[11px] text-ocean-navy"><span class="truncate font-semibold">${escapeHtml(c.document_name)}</span><span class="shrink-0">Page ${c.page_number}</span></div>
+                    <p class="font-mono text-[11px] text-brand break-all">${escapeHtml(c.field_name)}</p>
+                    <p class="text-slate-700 break-words">"${escapeHtml(c.quote_snippet)}"</p>
                   </div>`
                   )
                   .join("")}
               </div>`
             : ""
         }
-        <pre class="code-scroll p-4 rounded-md bg-harbor text-slate-100 font-mono text-xs overflow-auto max-h-[400px]">${escapeHtml(JSON.stringify(report.extracted_bundle, null, 2))}</pre>
+        <pre class="code-scroll p-4 rounded-lg bg-ocean-deep text-slate-100 font-mono text-xs overflow-auto max-h-[400px]">${escapeHtml(JSON.stringify(report.extracted_bundle, null, 2))}</pre>
       </div>`;
   }
 
-  // Default: Redline Discrepancies + Interactive What-If Fix Simulator + Direct Inline Fix Jump
+  // Default: Discrepancies Found
   if (!report.discrepancies.length) {
     return `
-      <div class="p-8 rounded-md border border-emerald-300 bg-emerald-50/70 text-center space-y-3">
-        <p class="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-800">UCP 600 · ISBP 821 · ICEGATE VERIFIED</p>
-        <h3 class="font-display font-bold text-lg text-emerald-950">All ${report.rules_passed} Applicable Deterministic Rules Passed</h3>
-        <p class="text-sm text-emerald-900 max-w-lg mx-auto">Shipment date, expiry, Decimal tolerance, Field 45A specs, weights, ports, Incoterms, ITC-HS code, and RoDTEP declaration are compliant.</p>
-        <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
-          <button type="button" data-download-pdf class="btn-tactile min-h-[40px] px-4 rounded bg-navy hover:bg-navy-hover text-white text-xs font-semibold">Download Certified PDF Report</button>
-          <button type="button" data-wb-tab="reaudit" class="btn-tactile min-h-[40px] px-4 rounded border border-emerald-600 bg-white text-emerald-900 text-xs font-semibold">Edit Fields &amp; Test Edge Cases</button>
+      <div class="p-8 rounded-xl border border-emerald-200 bg-emerald-50/70 text-center space-y-3">
+        <div class="w-10 h-10 rounded-full bg-emerald-600 text-white mx-auto flex items-center justify-center font-bold">✓</div>
+        <h3 class="font-display font-bold text-lg text-emerald-950">All ${report.rules_passed} banking &amp; customs checks passed</h3>
+        <p class="text-sm text-emerald-900 max-w-lg mx-auto">Shipment dates, invoice tolerance, goods specifications, weights, port routing, HS code, and RoDTEP declaration are fully aligned for clean bank settlement.</p>
+        <div class="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+          <button type="button" data-download-pdf class="btn-tactile min-h-[44px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Download Bank-Ready PDF Report</button>
+          <a href="/tracker" data-nav="/tracker" class="btn-tactile min-h-[44px] px-4 rounded-lg border border-emerald-300 bg-white text-emerald-900 text-xs font-semibold inline-flex items-center">Open Shipment Tracker</a>
         </div>
       </div>`;
   }
 
   return `
-    <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-md bg-navy-soft border border-ledger text-xs text-navy">
-        <span><strong>Closed-Loop Remediation:</strong> Preview fixes below or click <strong>Fix Inline →</strong> to re-verify on the backend (<code class="font-mono">POST /api/reaudit</code>).</span>
-        <div class="flex items-center gap-2">
-          <button type="button" id="wb-sim-all" class="font-semibold underline hover:text-brass-text min-h-[36px] px-1">Preview all fixed</button>
-          <button type="button" data-wb-tab="reaudit" class="btn-tactile min-h-[36px] px-3 rounded bg-brass-text hover:bg-brass-hover text-white font-semibold">Fix &amp; Re-Audit →</button>
-          ${eff.isSimulating ? `<button type="button" id="wb-sim-reset" class="btn-tactile min-h-[36px] px-2.5 rounded border border-amber-400 bg-brass-soft text-brass-text font-semibold">Reset</button>` : ""}
+    <div class="space-y-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-2.5 p-3.5 rounded-lg bg-brand-soft border border-brand-border text-xs text-ocean-navy">
+        <span>Resolve issues inline to verify a clean presentation, or preview fixing them below.</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" id="wb-sim-all" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-2 font-semibold text-brand hover:underline">Preview all fixed</button>
+          <button type="button" data-wb-tab="reaudit" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3.5 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold">Fix Issues Inline</button>
+          ${eff.isSimulating ? `<button type="button" id="wb-sim-reset" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg border border-hairline bg-white text-ocean-navy font-semibold">Reset Preview</button>` : ""}
         </div>
       </div>
       ${report.discrepancies
         .map((d) => {
           const isFixed = state.simulatedResolvedIds.has(d.id);
           const badgeCls = isFixed
-            ? "bg-emerald-700 text-white"
+            ? "bg-emerald-100 text-emerald-800"
             : d.severity === "CRITICAL"
-            ? "bg-red-700 text-white"
+            ? "bg-red-100 text-red-800"
             : d.severity === "HIGH"
-            ? "bg-amber-700 text-white"
-            : "bg-slate-700 text-white";
+            ? "bg-amber-100 text-amber-800"
+            : "bg-slate-100 text-slate-700";
           return `
-            <article class="print-break-inside rounded-md border ${isFixed ? "border-emerald-300 bg-emerald-50/30" : d.severity === "CRITICAL" ? "border-red-300 bg-white" : "border-amber-300 bg-white"} overflow-hidden">
-              <div class="px-3.5 py-2.5 border-b border-ledger/80 bg-paper/60 flex flex-wrap items-center justify-between gap-2">
+            <article class="print-break-inside rounded-xl border ${isFixed ? "border-emerald-200 bg-emerald-50/25" : d.severity === "CRITICAL" ? "border-red-200 bg-white" : "border-hairline bg-white"} overflow-hidden">
+              <div class="px-4 py-3 border-b border-hairline bg-mist/70 flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-2 min-w-0">
-                  <span class="px-2 py-0.5 rounded font-mono text-[10px] font-semibold ${badgeCls}">${isFixed ? "FIXED (PREVIEW)" : escapeHtml(d.severity)}</span>
-                  <span class="font-mono text-xs font-semibold text-navy">${escapeHtml(d.id)}</span>
-                  <span class="font-mono text-[11px] text-slate-600">${escapeHtml(d.rule_ref)}</span>
+                  <span class="px-2 py-0.5 rounded-md text-[11px] font-semibold ${badgeCls}">${isFixed ? "Fixed (Preview)" : escapeHtml(d.severity)}</span>
+                  <span class="font-mono text-xs text-slate-600">${escapeHtml(d.rule_ref)}</span>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" data-open-doc-pdf="${escapeHtml(d.source_docs?.[0] || "")}" class="text-[11px] font-mono text-navy underline hover:text-brass-text min-h-[44px] sm:min-h-[36px] px-1 no-print">View PDF</button>
-                  <button type="button" data-fix-inline="${escapeHtml(d.id)}" class="no-print btn-tactile min-h-[44px] sm:min-h-[38px] px-2.5 py-1 rounded text-xs font-semibold border border-brass-text bg-brass-soft text-brass-text hover:bg-brass-text hover:text-white">Fix Inline →</button>
-                  <button type="button" data-toggle-fix="${escapeHtml(d.id)}" class="no-print btn-tactile min-h-[44px] sm:min-h-[38px] px-3 py-1 rounded text-xs font-semibold border ${isFixed ? "border-emerald-600 bg-emerald-700 text-white" : "border-navy bg-white text-navy hover:bg-navy-soft"}">
-                    ${isFixed ? "Undo Preview" : "Simulate Fix"}
+                <div class="flex flex-wrap items-center gap-2 no-print">
+                  <button type="button" data-open-doc-pdf="${escapeHtml(d.source_docs?.[0] || "")}" class="text-xs font-medium text-brand hover:underline min-h-[44px] sm:min-h-[36px] px-1">View PDF</button>
+                  <button type="button" data-fix-inline="${escapeHtml(d.id)}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg bg-brand-soft hover:bg-brand text-brand hover:text-white text-xs font-semibold">Fix Inline</button>
+                  <button type="button" data-toggle-fix="${escapeHtml(d.id)}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-xs font-semibold border ${isFixed ? "border-emerald-700 bg-emerald-700 hover:bg-emerald-800 text-white" : "border-hairline bg-white text-ocean-navy hover:bg-mist"}">
+                    ${isFixed ? "Undo Preview" : "Preview Fix"}
                   </button>
                 </div>
               </div>
-              <div class="p-3.5 space-y-2.5 ${isFixed ? "opacity-70" : ""}">
-                <h3 class="font-display font-bold text-sm sm:text-base text-navy ${isFixed ? "line-through" : ""}">${escapeHtml(d.title)}</h3>
-                <p class="text-xs sm:text-sm text-slate-700 leading-relaxed max-w-[65ch]">${escapeHtml(d.explanation)}</p>
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-                  <div class="min-w-0 p-2.5 rounded border border-emerald-200 bg-emerald-50/55">
-                    <span class="font-mono text-[10px] font-semibold uppercase text-emerald-900">Expected</span>
-                    <p class="font-mono text-slate-900 mt-0.5 break-words">${escapeHtml(d.expected_value)}</p>
+              <div class="p-4 space-y-3 ${isFixed ? "opacity-70" : ""}">
+                <h3 class="font-display font-bold text-base text-ocean-navy ${isFixed ? "line-through" : ""}">${escapeHtml(d.title)}</h3>
+                <p class="text-sm text-slate-600 leading-relaxed max-w-[65ch]">${escapeHtml(d.explanation)}</p>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                  <div class="min-w-0 p-3 rounded-lg border border-emerald-200 bg-emerald-50/50">
+                    <span class="text-[11px] font-semibold text-emerald-800 block">Required by Contract / LC</span>
+                    <p class="font-mono text-slate-900 mt-1 break-words">${escapeHtml(d.expected_value)}</p>
                   </div>
-                  <div class="min-w-0 p-2.5 rounded border border-red-200 bg-red-50/55">
-                    <span class="font-mono text-[10px] font-semibold uppercase text-red-900">Found</span>
-                    <p class="font-mono text-slate-900 mt-0.5 break-words">${escapeHtml(d.found_value)}</p>
+                  <div class="min-w-0 p-3 rounded-lg border border-red-200 bg-red-50/50">
+                    <span class="text-[11px] font-semibold text-red-800 block">Found in Document</span>
+                    <p class="font-mono text-slate-900 mt-1 break-words">${escapeHtml(d.found_value)}</p>
                   </div>
                 </div>
-                <div class="text-xs bg-navy-soft/60 border border-ledger rounded p-2.5">
-                  <span class="font-mono text-[10px] font-semibold uppercase text-brass-text">Owner: ${escapeHtml(d.action_owner)} · Fix:</span>
-                  <span class="text-slate-900 ml-1">${escapeHtml(d.recommended_fix)}</span>
+                <div class="text-xs bg-mist border border-hairline rounded-lg p-3">
+                  <span class="font-semibold text-ocean-navy">Recommended Action (${escapeHtml(d.action_owner)}):</span>
+                  <span class="text-slate-700 ml-1">${escapeHtml(d.recommended_fix)}</span>
                 </div>
               </div>
             </article>`;
@@ -1808,152 +2280,145 @@ function renderWorkbenchDocPanel(eff) {
 function viewWorkbench() {
   const report = state.report;
   const eff = getEffectiveMetrics();
-
   if (!report || !eff) {
-    return `<div class="p-8 max-w-4xl mx-auto"><div class="bg-white border border-ledger rounded-lg p-8 text-center space-y-3"><p class="font-mono text-xs text-slate-600">${escapeHtml(state.busyLabel || "Loading export packet…")}</p><progress class="pipeline-progress" aria-label="Loading packet"></progress></div></div>`;
+    return `<div class="max-w-5xl mx-auto px-4 py-12"><div class="card-surface p-8 text-center space-y-3"><p class="text-sm text-slate-600">${escapeHtml(state.busyLabel || "Loading document audit…")}</p><progress class="pipeline-progress" aria-label="Loading audit"></progress></div></div>`;
   }
 
   const tabs = [
-    ["redlines", `Redlines (${eff.active.length})`],
-    ["reaudit", "Fix & Re-Audit"],
-    ["pdf", "PDFs"],
-    ["matrix", "Matrix"],
-    ["proofs", `Proofs (${report.rules_passed}/${report.rules_checked})`],
-    ["email", "Email"],
-    ["json", "JSON"],
+    ["redlines", `Issues (${eff.active.length})`],
+    ["reaudit", "Fix & Re-Verify"],
+    ["pdf", "Original PDFs"],
+    ["matrix", "Side-by-Side"],
+    ["proofs", `All Checks (${report.rules_passed}/${report.rules_checked})`],
+    ["email", "Amendment Email"],
+    ["json", "Extracted Data"],
   ];
 
-  const bannerCls =
-    eff.status === "CLEAR"
-      ? "bg-emerald-50/80 border-emerald-200"
-      : eff.status === "WARNING"
-      ? "bg-amber-50/80 border-amber-200"
-      : "bg-red-50/80 border-red-200";
   const badgeCls =
-    eff.status === "CLEAR" ? "bg-emerald-700 text-white" : eff.status === "WARNING" ? "bg-amber-700 text-white" : "bg-red-700 text-white";
-  const badgeText = eff.status === "CLEAR" ? "CLEAR — BANKABLE" : eff.status === "WARNING" ? "SCRUTINY WARNING" : "BANK REJECT RISK";
+    eff.status === "CLEAR" ? "bg-emerald-100 text-emerald-800" : eff.status === "WARNING" ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800";
+  const badgeText = eff.status === "CLEAR" ? "Bank-Ready" : eff.status === "WARNING" ? "Needs Review" : "Bank Rejection Risk";
 
   return `
-    <div class="max-w-[1440px] mx-auto p-4 sm:p-6 space-y-5">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
       ${
         state.isBusy
-          ? `<div class="p-4 rounded-lg border border-amber-300 bg-brass-soft text-navy text-xs font-mono space-y-2"><div class="flex items-center justify-between gap-2"><span>${escapeHtml(state.busyLabel || "Processing multimodal Gemini 4 extraction…")}</span><span class="text-brass-text font-semibold">LIVE PIPELINE</span></div><progress class="pipeline-progress" aria-label="Audit in progress"></progress></div>`
+          ? `<div class="p-4 rounded-xl border border-brand-border bg-brand-soft text-ocean-navy text-xs space-y-2"><div class="flex items-center justify-between gap-2 font-medium"><span>${escapeHtml(state.busyLabel)}</span><span class="text-brand">Processing…</span></div><progress class="pipeline-progress" aria-label="Auditing documents"></progress></div>`
           : ""
       }
       ${
         state.errorMsg
-          ? `<div role="alert" class="p-4 rounded-lg border border-red-300 bg-red-50 text-red-900 text-sm flex flex-wrap items-center justify-between gap-3"><span>${escapeHtml(state.errorMsg)}</span><div class="flex gap-2"><button type="button" id="wb-err-dismiss" class="btn-tactile min-h-[38px] px-3 rounded border border-red-300 bg-white text-red-900 text-xs font-semibold">Dismiss</button><button type="button" data-quick-scenario="trapped" class="btn-tactile min-h-[38px] px-3 rounded bg-red-800 text-white text-xs font-semibold">Reload Sample</button></div></div>`
+          ? `<div role="alert" class="p-4 rounded-xl border border-red-200 bg-red-50 text-red-900 text-sm flex flex-wrap items-center justify-between gap-3"><span>${escapeHtml(state.errorMsg)}</span><div class="flex gap-2"><button type="button" id="wb-err-dismiss" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg border border-red-200 bg-white text-red-900 text-xs font-semibold">Dismiss</button><button type="button" data-quick-scenario="trapped" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-red-700 text-white text-xs font-semibold">Reload Sample</button></div></div>`
           : ""
       }
 
-      <!-- Executive Verdict + Dynamic Sea-Corridor Strip -->
-      <div class="bg-white border border-ledger rounded-lg overflow-hidden grid grid-cols-1 xl:grid-cols-12">
-        <div class="xl:col-span-7 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b xl:border-b-0 xl:border-r border-ledger ${bannerCls}">
-          <div class="space-y-1.5 min-w-0">
+      <!-- Executive Audit Verdict Banner -->
+      <section class="card-surface overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+        <div class="lg:col-span-7 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b lg:border-b-0 lg:border-r border-hairline">
+          <div class="space-y-2 min-w-0">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="font-mono text-xs font-semibold px-2.5 py-0.5 rounded ${badgeCls}">${badgeText}</span>
-              ${eff.isSimulating ? `<span class="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-brass-soft text-brass-text border border-amber-300">SIMULATION</span>` : ""}
-              <span class="font-mono text-[11px] text-slate-600 tabular-nums">${report.processing_ms}&nbsp;ms · ${escapeHtml(report.model_used)}</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${badgeCls}">${badgeText}</span>
+              ${eff.isSimulating ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-brand-soft text-brand">Preview Mode</span>` : ""}
+              <span class="text-xs text-slate-500 font-mono tabular-nums">${report.rules_passed}/${report.rules_checked} checks passed</span>
             </div>
-            <h1 class="font-display font-extrabold text-xl text-navy">${eff.active.length} Active Discrepancy Item(s) · Exposure ${fmtMoney(eff.totalExposure, "USD")}</h1>
-            <p class="text-xs sm:text-sm text-slate-700">${escapeHtml(eff.delayRisk)}</p>
+            <h1 class="display-h2 font-display font-bold text-xl sm:text-2xl text-ocean-navy">
+              ${eff.active.length === 0 ? "Documents Cleared — Zero Discrepancies" : `${eff.active.length} Document Issue(s) · ${fmtMoney(eff.totalExposure, "USD")} at Risk`}
+            </h1>
+            <p class="text-xs sm:text-sm text-slate-600">${escapeHtml(eff.delayRisk)}</p>
             <div class="no-print flex flex-wrap gap-2 pt-1">
-              <button type="button" id="wb-download-pdf" data-download-pdf ${state.pdfExportBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded bg-navy hover:bg-navy-hover text-white text-xs font-semibold inline-flex items-center gap-1.5">
+              <button type="button" id="wb-download-pdf" data-download-pdf ${state.pdfExportBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
                 ${state.pdfExportBusy ? "Generating PDF…" : "Download PDF Report"}
               </button>
-              <button type="button" id="wb-jump-intel" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded border border-navy bg-white hover:bg-navy-soft text-navy text-xs font-semibold">
-                Check Route &amp; Demurrage →
+              <button type="button" id="wb-jump-intel" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">
+                Check Port &amp; Delay Costs
               </button>
             </div>
           </div>
           ${renderRiskGaugeHtml(eff.riskScore, eff.status)}
         </div>
-        <div class="xl:col-span-5 p-3 sm:p-4 bg-harbor text-white flex flex-col justify-center">
-          <div class="flex items-center justify-between text-[10px] font-mono text-slate-300 mb-1">
-            <span>CORRIDOR CLEARANCE STATUS</span>
-            <span>CUTOFF: ${escapeHtml(report.presentation_deadline || "N/A")}</span>
+        <div class="lg:col-span-5 p-4 sm:p-5 bg-ocean-navy text-white flex flex-col justify-center">
+          <div class="flex items-center justify-between text-xs text-slate-300 mb-1.5">
+            <span>Shipment Corridor Status</span>
+            <span class="font-mono tabular-nums">Cutoff: ${escapeHtml(report.presentation_deadline || "—")}</span>
           </div>
           ${renderCorridorSvgHtml(eff, report)}
         </div>
-      </div>
+      </section>
 
-      <!-- 3-Pane Operational Grid -->
-      <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        <!-- Left Rail: Packet Upload + Live Gemini Trigger + Restorable Audit History -->
-        <aside class="no-print xl:col-span-3 space-y-4">
-          <div class="bg-white border border-ledger rounded-lg p-4 space-y-3">
-            <h2 class="font-mono text-[11px] uppercase tracking-wider font-semibold text-navy">Upload Custom / Corrected PDFs</h2>
+      <!-- Workspace Grid: Upload & History Rail + Tabbed Evidence View -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <aside class="no-print lg:col-span-3 space-y-5">
+          <div class="card-surface p-5 space-y-3.5">
+            <h2 class="font-display font-bold text-sm text-ocean-navy">Upload Shipping PDFs</h2>
             <input id="wb-file-input" type="file" accept="application/pdf,.pdf" multiple class="sr-only peer" />
-            <label for="wb-file-input" id="wb-dropzone" class="dropzone block border-2 border-dashed border-ledger rounded-md p-4 text-center cursor-pointer bg-paper/75 hover:border-navy peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-brass">
-              <span class="block text-xs font-semibold text-navy">Drop 1–${state.health.max_files_per_audit || 6} Export PDFs</span>
-              <span class="block text-[11px] text-slate-600 mt-0.5">Max ${state.health.max_pdf_size_mb || 10}&nbsp;MB each · Non-trade PDFs guarded (HTTP 422)</span>
+            <label for="wb-file-input" id="wb-dropzone" class="dropzone block border-2 border-dashed border-hairline rounded-lg p-5 text-center cursor-pointer bg-mist hover:border-brand peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-brand">
+              <span class="block text-xs font-semibold text-ocean-navy">Drop 1–${state.health.max_files_per_audit || 6} PDF documents</span>
+              <span class="block text-[11px] text-slate-500 mt-1">LC, Invoice, Packing List, or B/L (max ${state.health.max_pdf_size_mb || 10}&nbsp;MB each)</span>
             </label>
             ${
               state.selectedFiles.length
-                ? `
-                <ul class="space-y-1 text-xs">
-                  ${state.selectedFiles
-                    .map(
-                      (f, i) => `
-                    <li class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded bg-paper border border-ledger">
-                      <span class="font-mono text-[11px] truncate text-navy">${escapeHtml(f.name)}</span>
-                      <button type="button" data-rm-file="${i}" aria-label="Remove ${escapeHtml(f.name)}" class="btn-tactile text-slate-600 hover:text-red-700 font-bold min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded">&times;</button>
-                    </li>`
-                    )
-                    .join("")}
-                </ul>
-                <button type="button" id="wb-run-upload" ${state.isBusy ? "disabled" : ""} class="btn-tactile w-full min-h-[44px] rounded bg-navy hover:bg-navy-hover text-white text-xs font-semibold">
-                  ${state.isBusy ? "Auditing via Gemini 4…" : `Run Live ${state.health.model || "Gemini 4"} Audit`}
-                </button>`
+                ? `<ul class="space-y-1.5 text-xs">
+                    ${state.selectedFiles
+                      .map(
+                        (f, i) => `
+                      <li class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-mist border border-hairline">
+                        <span class="font-mono text-[11px] truncate text-ocean-navy">${escapeHtml(f.name)}</span>
+                        <button type="button" data-rm-file="${i}" aria-label="Remove ${escapeHtml(f.name)}" class="btn-tactile text-slate-500 hover:text-red-700 font-bold min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] inline-flex items-center justify-center rounded">&times;</button>
+                      </li>`
+                      )
+                      .join("")}
+                  </ul>
+                  <button type="button" id="wb-run-upload" ${state.isBusy ? "disabled" : ""} class="btn-tactile w-full min-h-[44px] rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+                    ${state.isBusy ? "Scanning PDFs…" : "Run Live Document Audit"}
+                  </button>`
                 : ""
             }
-            <div class="grid grid-cols-2 gap-1.5 pt-2 border-t border-ledger">
-              <button type="button" data-quick-scenario="trapped" class="btn-tactile min-h-[40px] px-2 rounded bg-brass-text hover:bg-brass-hover text-white text-[11px] font-semibold">4-Trap Sample</button>
-              <button type="button" data-quick-scenario="clean" class="btn-tactile min-h-[40px] px-2 rounded border border-ledger bg-paper hover:border-navy text-navy text-[11px] font-semibold">Clean Sample</button>
+            <div class="pt-3 border-t border-hairline space-y-2">
+              <p class="text-[11px] font-medium text-slate-500">Explore sample shipments</p>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" data-quick-scenario="trapped" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-2 rounded-lg border border-hairline bg-mist hover:border-brand text-ocean-navy text-xs font-semibold">With Issues</button>
+                <button type="button" data-quick-scenario="clean" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-2 rounded-lg border border-hairline bg-white hover:border-brand text-ocean-navy text-xs font-semibold">Compliant</button>
+              </div>
+              ${
+                state.health.gemini_configured
+                  ? `<button type="button" id="wb-run-live-sample" ${state.isBusy ? "disabled" : ""} class="btn-tactile w-full min-h-[44px] sm:min-h-[40px] rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold">Re-Scan 4 Sample PDFs Live</button>`
+                  : ""
+              }
             </div>
-            ${
-              state.health.gemini_configured
-                ? `<button type="button" id="wb-run-live-sample" ${state.isBusy ? "disabled" : ""} class="btn-tactile w-full min-h-[40px] rounded border border-emerald-600 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold">Run Live ${escapeHtml(state.health.model)} on 4 PDFs</button>`
-                : ""
-            }
           </div>
 
-          <div class="bg-white border border-ledger rounded-lg p-4 space-y-2">
-            <h2 class="font-mono text-[11px] uppercase tracking-wider font-semibold text-navy">Recent Runs</h2>
+          <div class="card-surface p-5 space-y-3">
+            <h2 class="font-display font-bold text-sm text-ocean-navy">Recent Audits</h2>
             <ul class="space-y-1.5 text-xs">
               ${state.history
                 .map((h) => {
                   const canRestore = state.runSnapshots.has(h.id);
-                  const badge =
-                    h.status === "CLEAR" ? "bg-emerald-100 text-emerald-900" : h.status === "WARNING" ? "bg-amber-100 text-amber-900" : "bg-red-100 text-red-900";
+                  const pill =
+                    h.status === "CLEAR" ? "bg-emerald-100 text-emerald-800" : h.status === "WARNING" ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800";
                   const inner = `
                     <div class="min-w-0 text-left">
-                      <p class="font-semibold text-navy truncate">${escapeHtml(h.label)}</p>
-                      <p class="font-mono text-[10px] text-slate-600 tabular-nums">${escapeHtml(h.timestamp)} · ${h.discrepancy_count} issues${canRestore ? " · click to restore" : ""}</p>
+                      <p class="font-semibold text-ocean-navy truncate">${escapeHtml(h.label)}</p>
+                      <p class="text-[11px] text-slate-500 tabular-nums">${escapeHtml(h.timestamp)} &middot; ${Number(h.discrepancy_count || 0)} issues</p>
                     </div>
-                    <span class="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${badge}">${h.status === "CLEAR" ? "CLEAR" : h.status === "WARNING" ? "WARN" : "HOLD"}</span>`;
+                    <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${pill}">${h.status === "CLEAR" ? "Clear" : h.status === "WARNING" ? "Review" : "Hold"}</span>`;
                   return canRestore
-                    ? `<li><button type="button" data-restore-run="${escapeHtml(h.id)}" class="btn-tactile w-full p-2 rounded bg-paper border border-ledger hover:border-navy flex items-center justify-between gap-2">${inner}</button></li>`
-                    : `<li class="p-2 rounded bg-paper/60 border border-ledger/70 flex items-center justify-between gap-2">${inner}</li>`;
+                    ? `<li><button type="button" data-restore-run="${escapeHtml(h.id)}" class="btn-tactile w-full p-2.5 rounded-lg bg-mist border border-hairline hover:border-brand flex items-center justify-between gap-2">${inner}</button></li>`
+                    : `<li class="p-2.5 rounded-lg bg-mist/60 border border-hairline/70 flex items-center justify-between gap-2">${inner}</li>`;
                 })
-                .join("") || `<li class="text-slate-600 text-[11px]">No audits recorded yet.</li>`}
+                .join("") || `<li class="text-slate-500">No audits yet.</li>`}
             </ul>
           </div>
         </aside>
 
-        <!-- Center + Right Workspace Pane -->
-        <div class="xl:col-span-9 bg-white border border-ledger rounded-lg overflow-hidden">
-          <div class="no-print border-b border-ledger bg-paper/75 px-3 sm:px-4 pt-2 flex flex-wrap items-center gap-1" role="tablist" aria-label="Workbench evidence views">
+        <div class="lg:col-span-9 card-surface overflow-hidden">
+          <div class="no-print border-b border-hairline bg-white px-4 tab-scroller" role="tablist" aria-label="Document audit sections">
             ${tabs
               .map(
                 ([key, label]) => `
-              <button type="button" role="tab" aria-selected="${state.workbenchTab === key}" data-wb-tab="${key}" class="btn-tactile min-h-[44px] px-2.5 py-2 text-xs font-medium border-b-2 whitespace-nowrap ${
-                state.workbenchTab === key ? "border-navy text-navy" : "border-transparent text-slate-600 hover:text-navy"
-              }">${escapeHtml(label)}</button>`
+              <button type="button" role="tab" aria-selected="${state.workbenchTab === key}" data-wb-tab="${key}" class="tab-item">${escapeHtml(label)}</button>`
               )
               .join("")}
           </div>
-          <div class="p-4 sm:p-5">
+          <div class="p-5 sm:p-6">
             ${renderWorkbenchDocPanel(eff)}
           </div>
         </div>
@@ -1962,660 +2427,510 @@ function viewWorkbench() {
 }
 
 // ---------------------------------------------------------------------------
-// VIEW 3: /trade-intel (Live Google Search Route Disruption + Insurance/HS Advisor)
+// VIEW 4: /ports (Live Port Conditions, Route Disruptions & Demurrage Modeler)
 // ---------------------------------------------------------------------------
 
-function renderGroundingSourcesHtml(sources, queries, meta) {
+function viewPorts() {
+  const rf = state.routeIntelForm;
+  const liveDem = computeClientDemurrage(rf);
+  const rr = state.routeIntelResult;
+
   return `
-    <div class="bg-white border border-ledger rounded-lg p-4 space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-ledger pb-2">
-        <p class="font-mono text-[11px] uppercase tracking-wider font-semibold text-navy">Google Search Grounding Citations (${sources.length})</p>
-        <span class="font-mono text-[10px] text-slate-600 tabular-nums">${escapeHtml(meta.model_used)} · ${meta.processing_ms}&nbsp;ms · ${escapeHtml(meta.generated_at_utc)}</span>
-      </div>
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+      <section class="photo-corridor-vessel rounded-xl text-white p-6 sm:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div class="space-y-2 max-w-2xl">
+          <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl leading-tight">
+            Live Ports, Ocean Routes &amp; Demurrage Calculator
+          </h1>
+          <p class="text-sm text-slate-200 leading-relaxed">
+            Check real-time Red Sea, Suez Canal, and port congestion conditions, calculate exact port storage and delay costs, and generate a proactive buyer &amp; bank notice.
+          </p>
+        </div>
+        <button type="button" id="ti-sync-active" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold shrink-0">
+          Sync From Active Shipment
+        </button>
+      </section>
+
+      <!-- Route & Demurrage Modeler -->
+      <section class="card-surface p-6 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-hairline">
+          <div>
+            <h2 class="font-display font-bold text-lg text-ocean-navy">Corridor Risk &amp; Delay Cost Modeler</h2>
+            <p class="text-xs text-slate-500">Slide Delay Days to estimate demurrage instantly, then run a live web check for real port &amp; canal alerts.</p>
+          </div>
+          <button type="button" id="ti-run-route" ${state.routeIntelBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] px-5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+            ${state.routeIntelBusy ? "Checking Live Port Advisories…" : "Check Live Route Conditions"}
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+          <label class="space-y-1.5">
+            <span class="text-slate-600 font-medium block">Origin Port</span>
+            <input id="ti-origin" type="text" value="${escapeHtml(rf.origin_port)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+          </label>
+          <label class="space-y-1.5">
+            <span class="text-slate-600 font-medium block">Destination Port</span>
+            <input id="ti-dest" type="text" value="${escapeHtml(rf.destination_port)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+          </label>
+          <label class="space-y-1.5 sm:col-span-2">
+            <span class="text-slate-600 font-medium block">Cargo Description</span>
+            <input id="ti-cargo" type="text" value="${escapeHtml(rf.cargo_type)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+          </label>
+          <label class="space-y-1.5">
+            <span class="text-slate-600 font-medium block">Container Value (INR)</span>
+            <input id="ti-val-inr" type="number" step="1000" min="0" value="${escapeHtml(rf.container_value_inr)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
+          </label>
+          <label class="space-y-1.5">
+            <span class="text-slate-600 font-medium flex justify-between"><span>Estimated Delay</span><strong id="ti-delay-val" class="text-brand font-mono">${rf.delay_days}d</strong></span>
+            <input id="ti-delay-days" type="range" min="0" max="45" step="1" value="${escapeHtml(rf.delay_days)}" class="w-full accent-blue-600 mt-2.5" />
+          </label>
+          <label class="space-y-1.5">
+            <span class="text-slate-600 font-medium block">Port Demurrage / Day (INR)</span>
+            <input id="ti-dem-rate" type="number" step="500" min="0" value="${escapeHtml(rf.daily_demurrage_inr)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
+          </label>
+          <label class="space-y-1.5">
+            <span class="text-slate-600 font-medium block">Container Detention / Day (INR)</span>
+            <input id="ti-det-rate" type="number" step="500" min="0" value="${escapeHtml(rf.daily_detention_inr)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
+          </label>
+        </div>
+
+        <!-- Instant Live Demurrage Output Strip -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
+          <div class="p-3.5 rounded-lg bg-mist border border-hairline">
+            <span class="text-xs text-slate-500 block">Port Demurrage (<span id="ti-dem-days-lbl">${rf.delay_days}d</span>)</span>
+            <span id="ti-calc-dem" class="font-mono font-bold text-base text-ocean-navy tabular-nums">${fmtInrExact(liveDem.demurrageInr)}</span>
+          </div>
+          <div class="p-3.5 rounded-lg bg-mist border border-hairline">
+            <span class="text-xs text-slate-500 block">Container Detention (<span id="ti-det-days-lbl">${rf.delay_days}d</span>)</span>
+            <span id="ti-calc-det" class="font-mono font-bold text-base text-ocean-navy tabular-nums">${fmtInrExact(liveDem.detentionInr)}</span>
+          </div>
+          <div class="p-3.5 rounded-lg bg-mist border border-hairline">
+            <span class="text-xs text-slate-500 block">LC Delay Cost (${rf.lc_penalty_pct_per_week}%/wk)</span>
+            <span id="ti-calc-pen" class="font-mono font-bold text-base text-amber-700 tabular-nums">${fmtInrExact(liveDem.penaltyInr)}</span>
+          </div>
+          <div class="p-3.5 rounded-lg bg-brand-soft border border-brand-border">
+            <span class="text-xs text-brand font-medium block">Total Delay Exposure</span>
+            <span id="ti-calc-total" class="font-mono font-bold text-base text-ocean-navy tabular-nums">${fmtInrExact(liveDem.totalInr)} (~${fmtMoneyWhole(liveDem.totalUsd, "USD")})</span>
+          </div>
+        </div>
+
+        ${state.routeIntelBusy ? `<progress class="pipeline-progress" aria-label="Checking live maritime conditions"></progress>` : ""}
+      </section>
+
       ${
-        queries?.length
-          ? `<div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-              <span class="text-slate-600">Queries:</span>
-              ${queries.map((q) => `<span class="px-2 py-0.5 rounded bg-paper border border-ledger text-navy">${escapeHtml(q)}</span>`).join("")}
+        rr
+          ? `<div class="space-y-6">
+              <div class="card-surface p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div class="space-y-1.5 min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                      rr.overall_risk_level === "LOW" ? "bg-emerald-100 text-emerald-800" : rr.overall_risk_level === "MODERATE" ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"
+                    }">Corridor Risk: ${escapeHtml(rr.overall_risk_level)}</span>
+                    <span class="text-xs text-slate-500">${escapeHtml(rr.origin_port)} to ${escapeHtml(rr.destination_port)}</span>
+                  </div>
+                  <p class="text-sm text-slate-700 leading-relaxed max-w-[72ch]">${escapeHtml(rr.executive_summary)}</p>
+                </div>
+                ${renderRiskGaugeHtml(rr.risk_score, rr.overall_risk_level)}
+              </div>
+
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <div class="lg:col-span-7 space-y-3">
+                  <h3 class="font-display font-bold text-base text-ocean-navy">Live Port &amp; Maritime Alerts</h3>
+                  ${rr.disruption_alerts
+                    .map(
+                      (a) => `
+                    <article class="card-surface p-5 space-y-1.5">
+                      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span class="px-2 py-0.5 rounded font-semibold ${
+                          a.severity === "HIGH" ? "bg-red-100 text-red-800" : a.severity === "MEDIUM" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"
+                        }">${escapeHtml(a.severity)}</span>
+                        <span class="font-medium text-ocean-navy">${escapeHtml(a.corridor_segment)}</span>
+                        <span class="font-mono text-amber-700">Impact: ${escapeHtml(a.impact_days)}</span>
+                      </div>
+                      <h4 class="font-display font-bold text-sm text-ocean-navy">${escapeHtml(a.title)}</h4>
+                      <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(a.summary)}</p>
+                    </article>`
+                    )
+                    .join("")}
+                </div>
+
+                <div class="lg:col-span-5 space-y-4">
+                  <div class="card-surface p-5 space-y-3">
+                    <h3 class="font-display font-bold text-base text-ocean-navy">Backup Port &amp; Routing Strategy</h3>
+                    <ul class="space-y-2 text-xs text-slate-700">
+                      ${rr.backup_routing_strategy
+                        .map((step, i) => `<li class="p-3 rounded-lg bg-mist border border-hairline"><strong class="text-brand mr-1.5">${i + 1}.</strong>${escapeHtml(step)}</li>`)
+                        .join("")}
+                    </ul>
+                  </div>
+
+                  <div class="card-surface p-5 space-y-2.5 text-xs">
+                    <h3 class="font-display font-bold text-base text-ocean-navy">Delay Notice Email</h3>
+                    <div class="flex flex-wrap gap-2">
+                      <button type="button" id="ti-copy-delay-email" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3.5 rounded-lg bg-brand text-white text-xs font-semibold">Copy Delay Notice</button>
+                      <button type="button" id="ti-eml-delay-email" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3.5 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold">Download .eml</button>
+                    </div>
+                    <pre class="code-scroll p-3.5 rounded-lg bg-mist border border-hairline font-mono text-[11px] text-slate-800 whitespace-pre-wrap leading-relaxed max-h-[240px] overflow-auto">${escapeHtml(rr.delay_notice_email)}</pre>
+                  </div>
+                </div>
+              </div>
+
+              ${renderGroundingSourcesHtml(rr.sources, rr.search_queries, rr)}
             </div>`
-          : ""
+          : `<div class="card-surface p-8 text-center space-y-2"><p class="font-display font-bold text-base text-ocean-navy">Check real-time port congestion and Red Sea / Suez alerts</p><p class="text-sm text-slate-600 max-w-lg mx-auto">Click <strong>Check Live Route Conditions</strong> above to pull current public shipping bulletins, alternate port options, and a ready-to-send delay notice.</p></div>`
       }
-      ${
-        sources.length
-          ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-2">
-              ${sources
-                .map((s) => {
-                  const safeUrl = safeHttpUrl(s.url);
-                  if (!safeUrl) return "";
-                  return `
-                <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="min-w-0 p-2.5 rounded border border-ledger bg-paper hover:border-navy text-xs space-y-0.5 block">
-                  <p class="font-mono font-semibold text-navy truncate">${escapeHtml(s.title)} ↗</p>
-                  ${s.snippet ? `<p class="text-[11px] text-slate-600 line-clamp-2">${escapeHtml(s.snippet)}</p>` : ""}
-                </a>`;
-                })
-                .join("")}
-            </div>`
-          : `<p class="text-xs text-slate-600">Search executed via Gemini grounding; no external redirect citations returned for this query.</p>`
-      }
-      <p class="text-[11px] text-slate-600 pt-1 border-t border-ledger">${escapeHtml(meta.disclaimer || "")}</p>
     </div>`;
 }
 
-function viewTradeIntel() {
-  const rf = state.routeIntelForm;
+// ---------------------------------------------------------------------------
+// VIEW 5: /savings (Cost, Marine Insurance, Visual Incoterms & HS Duty Savings)
+// ---------------------------------------------------------------------------
+
+function viewSavings() {
   const af = state.advisoryForm;
-  const liveDem = computeClientDemurrage(rf);
-  const rr = state.routeIntelResult;
   const ar = state.advisoryResult;
+  const vis = INCOTERM_VISUAL[af.incoterm] || INCOTERM_VISUAL.CIF;
+  const minCover110 = Number(af.shipment_value_usd || 0) * 1.1;
 
   return `
-    <div class="max-w-7xl mx-auto p-4 sm:p-8 space-y-6">
-      <!-- Maritime Corridor Banner -->
-      <section class="photo-corridor-vessel rounded-xl border border-slate-800 text-white p-6 sm:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div class="space-y-2">
-          <p class="font-mono text-[11px] uppercase tracking-wider text-amber-300 font-semibold">Live Public Web Grounding · Zero-User Day-1 Utility</p>
-          <h1 class="display-h2 font-display font-extrabold text-2xl sm:text-3xl leading-tight">
-            Maritime Route Disruption, Demurrage &amp; HS Advisory
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+      <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div class="space-y-1.5 max-w-2xl">
+          <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">
+            Cost Savings, Marine Insurance &amp; Incoterms Optimizer
           </h1>
-          <p class="text-xs sm:text-sm text-slate-200 max-w-[62ch]">
-            Powered by <strong>${escapeHtml(state.health.model || "Gemini 4 Neon")}</strong> with live Google Search grounding (<code class="font-mono text-amber-200">tools=[{"type":"google_search"}]</code>) paired with deterministic Python Decimal demurrage and ICC Incoterms 2020 rules.
+          <p class="text-sm text-slate-600">
+            See exact Seller vs. Buyer risk handoff, compute required 110% marine cargo insurance, and uncover destination duties and Indian RoDTEP export incentives.
           </p>
         </div>
-        <div class="flex flex-wrap gap-2 shrink-0">
-          <button type="button" id="ti-sync-active" class="btn-tactile min-h-[40px] px-3.5 rounded bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold">
-            Sync From Active Audit
-          </button>
+        <button type="button" id="ti-sync-active" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg border border-hairline bg-white hover:bg-mist text-ocean-navy text-xs font-semibold shrink-0">
+          Sync From Active Shipment
+        </button>
+      </div>
+
+      <!-- Interactive Visual Incoterms 2020 Seller vs. Buyer Handoff Bar -->
+      <section class="card-surface p-6 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="font-display font-bold text-base text-ocean-navy">Who Pays &amp; Bears Risk? (Incoterms 2020 Visual Guide)</h2>
+            <p class="text-xs text-slate-500">Click any trade term to inspect Seller vs. Buyer responsibilities across 7 standard delivery stages from factory to destination warehouse.</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            ${["EXW", "FCA", "FOB", "CFR", "CIF", "DDP"]
+              .map(
+                (code) => `
+              <button type="button" data-pick-incoterm="${code}" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-3.5 rounded-lg font-mono text-xs font-semibold border ${
+                af.incoterm === code ? "bg-brand text-white border-brand" : "bg-white text-ocean-navy border-hairline hover:border-brand"
+              }">${code}</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="space-y-2.5">
+          <div class="flex flex-wrap justify-between gap-2 text-xs font-medium">
+            <span class="text-brand">Seller covers ${vis.sellerStages} of 7 delivery stages</span>
+            <span class="text-emerald-700">Buyer covers ${7 - vis.sellerStages} of 7 stages</span>
+          </div>
+          <div class="h-3 rounded-full bg-emerald-100 overflow-hidden flex border border-hairline">
+            <div class="bg-brand h-full w-full transition-transform duration-200 ease-out" style="transform: scaleX(${(vis.sellerStages / 7).toFixed(4)}); transform-origin: left;"></div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1 text-xs">
+            <div class="p-3 rounded-lg bg-mist border border-hairline"><span class="text-slate-500 block">Risk Transfers At</span><span class="font-semibold text-ocean-navy">${escapeHtml(vis.handoff)}</span></div>
+            <div class="p-3 rounded-lg bg-mist border border-hairline"><span class="text-slate-500 block">Ocean Freight Paid By</span><span class="font-semibold text-ocean-navy">${escapeHtml(vis.freight)}</span></div>
+            <div class="p-3 rounded-lg bg-mist border border-hairline"><span class="text-slate-500 block">Marine Insurance</span><span class="font-semibold text-ocean-navy">${escapeHtml(vis.insurance)} (<span id="adv-min-cover" class="tabular-nums">${fmtMoney(minCover110, "USD")}</span>)</span></div>
+          </div>
+          <p class="text-xs text-slate-600">${escapeHtml(vis.summary)}</p>
         </div>
       </section>
 
-      <!-- Switchable Module Tabs -->
-      <div class="flex flex-wrap gap-2 border-b border-ledger pb-3" role="tablist" aria-label="Trade intelligence modules">
-        <button type="button" role="tab" aria-selected="${state.intelTab === "route"}" data-intel-tab="route" class="btn-tactile min-h-[44px] px-4 rounded-md text-xs font-semibold border ${
-          state.intelTab === "route" ? "bg-navy text-white border-navy" : "bg-white text-navy border-ledger hover:border-navy"
-        }">1. Live Route Disruption &amp; Demurrage Calculator</button>
-        <button type="button" role="tab" aria-selected="${state.intelTab === "advisory"}" data-intel-tab="advisory" class="btn-tactile min-h-[44px] px-4 rounded-md text-xs font-semibold border ${
-          state.intelTab === "advisory" ? "bg-navy text-white border-navy" : "bg-white text-navy border-ledger hover:border-navy"
-        }">2. Cargo Insurance, Incoterms 2020 &amp; HS Market Advisor</button>
-      </div>
+      <!-- Live Insurance & 8-Digit HS Duty Advisory Form -->
+      <section class="card-surface p-6 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-hairline">
+          <div>
+            <h2 class="font-display font-bold text-lg text-ocean-navy">Live Cargo Insurance &amp; HS Market Duty Check</h2>
+            <p class="text-xs text-slate-500">Pulls live public importing markets, destination certifications, and Indian RoDTEP duty incentives for your 8-digit HS code.</p>
+          </div>
+          <button type="button" id="ti-run-advisory" ${state.advisoryBusy ? "disabled" : ""} class="btn-tactile min-h-[44px] px-5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
+            ${state.advisoryBusy ? "Checking HS Markets & Insurance…" : "Run Insurance & HS Check"}
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
+          <label class="space-y-1.5 sm:col-span-2">
+            <span class="text-slate-600 font-medium block">Cargo Description</span>
+            <input id="adv-cargo" type="text" value="${escapeHtml(af.cargo_type)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+          </label>
+          <label class="space-y-1.5">
+            <span class="text-slate-600 font-medium block">8-Digit HS Code</span>
+            <input id="adv-hs" type="text" value="${escapeHtml(af.hs_code)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 font-mono text-base sm:text-xs" />
+          </label>
+          <label class="space-y-1.5">
+            <span class="text-slate-600 font-medium block">Origin Port</span>
+            <input id="adv-origin" type="text" value="${escapeHtml(af.origin_port)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+          </label>
+          <label class="space-y-1.5">
+            <span class="text-slate-600 font-medium block">Destination Port</span>
+            <input id="adv-dest" type="text" value="${escapeHtml(af.destination_port)}" class="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs" />
+          </label>
+          <div class="grid grid-cols-2 gap-2.5">
+            <label class="space-y-1.5">
+              <span class="text-slate-600 font-medium block">Incoterm</span>
+              <select id="adv-incoterm" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded-lg bg-mist border border-hairline text-slate-900 text-base sm:text-xs">
+                ${["CIF", "FOB", "CFR", "FCA", "EXW", "DDP"].map((code) => `<option value="${code}" ${af.incoterm === code ? "selected" : ""}>${code}</option>`).join("")}
+              </select>
+            </label>
+            <label class="space-y-1.5">
+              <span class="text-slate-600 font-medium block">Value (USD)</span>
+              <input id="adv-val-usd" type="number" step="100" min="0" value="${escapeHtml(af.shipment_value_usd)}" class="w-full min-h-[44px] sm:min-h-[40px] px-2.5 rounded-lg bg-mist border border-hairline text-slate-900 font-mono text-base sm:text-xs tabular-nums" />
+            </label>
+          </div>
+        </div>
+
+        ${state.advisoryBusy ? `<progress class="pipeline-progress" aria-label="Running insurance and HS advisory"></progress>` : ""}
+      </section>
 
       ${
-        state.intelTab === "route"
-          ? `
-        <!-- PANEL C: Route Disruption & Demurrage -->
-        <section class="bg-harbor text-white rounded-xl border border-slate-800 p-5 sm:p-6 space-y-5">
-          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-3">
-            <div>
-              <p class="font-mono text-[10px] uppercase tracking-wider text-amber-300 font-semibold">POST /api/trade-intel/route</p>
-              <h2 class="font-display font-bold text-lg">Live Corridor Risk Check &amp; Demurrage Cost Modeler</h2>
-            </div>
-            <button type="button" id="ti-run-route" ${state.routeIntelBusy ? "disabled" : ""} class="btn-tactile min-h-[42px] px-5 rounded bg-brass-text hover:bg-brass-hover text-white text-xs font-semibold border border-amber-400/40">
-              ${state.routeIntelBusy ? "Searching Live Maritime Advisories…" : "Run Live Route Intelligence"}
-            </button>
-          </div>
+        ar
+          ? `<div class="space-y-6">
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <article class="card-surface p-6 space-y-3">
+                  <h3 class="font-display font-bold text-base text-ocean-navy">${escapeHtml(ar.incoterm_matrix.incoterm)} — ${escapeHtml(ar.incoterm_matrix.full_name)}</h3>
+                  <dl class="space-y-2 text-xs">
+                    <div class="p-3 rounded-lg bg-mist border border-hairline"><dt class="font-semibold text-ocean-navy">Seller Risk Ends</dt><dd class="text-slate-600 mt-0.5">${escapeHtml(ar.incoterm_matrix.seller_risk_ends_at)}</dd></div>
+                    <div class="p-3 rounded-lg bg-mist border border-hairline"><dt class="font-semibold text-ocean-navy">Buyer Risk Starts</dt><dd class="text-slate-600 mt-0.5">${escapeHtml(ar.incoterm_matrix.buyer_risk_starts_at)}</dd></div>
+                    <div class="p-3 rounded-lg bg-amber-50 border border-amber-200"><dt class="font-semibold text-amber-900">Banking Watchout</dt><dd class="text-amber-950 mt-0.5">${escapeHtml(ar.incoterm_matrix.ucp600_watchout)}</dd></div>
+                  </dl>
+                </article>
 
-          <div class="dark-inputs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
-            <label class="space-y-1">
-              <span class="text-slate-300 block">Origin Port</span>
-              <input id="ti-origin" type="text" value="${escapeHtml(rf.origin_port)}" class="w-full min-h-[42px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 block">Destination Port</span>
-              <input id="ti-dest" type="text" value="${escapeHtml(rf.destination_port)}" class="w-full min-h-[42px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs" />
-            </label>
-            <label class="space-y-1 sm:col-span-2">
-              <span class="text-slate-300 block">Cargo Description</span>
-              <input id="ti-cargo" type="text" value="${escapeHtml(rf.cargo_type)}" class="w-full min-h-[42px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 block">Container Value (INR)</span>
-              <input id="ti-val-inr" type="number" step="1000" min="0" value="${escapeHtml(rf.container_value_inr)}" class="w-full min-h-[42px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs tabular-nums" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 flex justify-between"><span>Delay Days</span><strong id="ti-delay-val" class="text-amber-300">${rf.delay_days}d</strong></span>
-              <input id="ti-delay-days" type="range" min="0" max="45" step="1" value="${escapeHtml(rf.delay_days)}" class="w-full accent-amber-500 mt-2" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 block">Demurrage / Day (INR)</span>
-              <input id="ti-dem-rate" type="number" step="500" min="0" value="${escapeHtml(rf.daily_demurrage_inr)}" class="w-full min-h-[42px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs tabular-nums" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 block">Detention / Day (INR)</span>
-              <input id="ti-det-rate" type="number" step="500" min="0" value="${escapeHtml(rf.daily_detention_inr)}" class="w-full min-h-[42px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs tabular-nums" />
-            </label>
-          </div>
-
-          <!-- Instant Live Demurrage Calculator Strip (Updates amounts AND day labels on every input move) -->
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-white/15 font-mono text-xs">
-            <div class="p-3 rounded bg-white/5 border border-white/10">
-              <span class="text-[10px] text-slate-300 block">PORT DEMURRAGE (<span id="ti-dem-days-lbl">${rf.delay_days}d</span>)</span>
-              <span id="ti-calc-dem" class="text-sm font-bold text-white tabular-nums">${fmtInr(liveDem.demurrageInr)}</span>
-            </div>
-            <div class="p-3 rounded bg-white/5 border border-white/10">
-              <span class="text-[10px] text-slate-300 block">CONTAINER DETENTION (<span id="ti-det-days-lbl">${rf.delay_days}d</span>)</span>
-              <span id="ti-calc-det" class="text-sm font-bold text-white tabular-nums">${fmtInr(liveDem.detentionInr)}</span>
-            </div>
-            <div class="p-3 rounded bg-white/5 border border-white/10">
-              <span class="text-[10px] text-slate-300 block">LC DELAY PENALTY (${rf.lc_penalty_pct_per_week}%/wk)</span>
-              <span id="ti-calc-pen" class="text-sm font-bold text-amber-200 tabular-nums">${fmtInr(liveDem.penaltyInr)}</span>
-            </div>
-            <div class="p-3 rounded bg-amber-500/15 border border-amber-400/40">
-              <span class="text-[10px] text-amber-200 block">TOTAL ESTIMATED DELAY COST</span>
-              <span id="ti-calc-total" class="text-sm font-bold text-amber-200 tabular-nums">${fmtInr(liveDem.totalInr)} (~${fmtMoney(liveDem.totalUsd, "USD")})</span>
-            </div>
-          </div>
-
-          ${state.routeIntelBusy ? `<progress class="pipeline-progress" aria-label="Fetching live route intelligence"></progress>` : ""}
-        </section>
-
-        ${
-          rr
-            ? `
-          <div class="space-y-5">
-            <!-- Verdict + Executive Summary -->
-            <div class="bg-white border border-ledger rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div class="space-y-1.5 min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="font-mono text-xs font-semibold px-2.5 py-0.5 rounded ${
-                    rr.overall_risk_level === "LOW" ? "bg-emerald-700 text-white" : rr.overall_risk_level === "MODERATE" ? "bg-amber-700 text-white" : "bg-red-700 text-white"
-                  }">CORRIDOR RISK: ${escapeHtml(rr.overall_risk_level)}</span>
-                  <span class="font-mono text-[11px] text-slate-600">${escapeHtml(rr.origin_port)} → ${escapeHtml(rr.destination_port)}</span>
-                </div>
-                <p class="text-sm text-slate-800 leading-relaxed max-w-[72ch]">${escapeHtml(rr.executive_summary)}</p>
-              </div>
-              ${renderRiskGaugeHtml(rr.risk_score, rr.overall_risk_level)}
-            </div>
-
-            <!-- Live Alerts + Backup Routing -->
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <div class="lg:col-span-7 space-y-3">
-                <h3 class="font-mono text-xs uppercase tracking-wider font-semibold text-navy">Live Public Disruption Alerts</h3>
-                ${rr.disruption_alerts
-                  .map(
-                    (a) => `
-                  <article class="bg-white border ${a.severity === "HIGH" ? "border-red-300" : "border-ledger"} rounded-lg p-4 space-y-1.5">
-                    <div class="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
-                      <span class="px-2 py-0.5 rounded font-semibold ${
-                        a.severity === "HIGH" ? "bg-red-700 text-white" : a.severity === "MEDIUM" ? "bg-amber-700 text-white" : "bg-slate-700 text-white"
-                      }">${escapeHtml(a.severity)}</span>
-                      <span class="text-navy font-semibold">${escapeHtml(a.corridor_segment)}</span>
-                      <span class="text-brass-text font-semibold">Impact: ${escapeHtml(a.impact_days)}</span>
-                    </div>
-                    <h4 class="font-display font-bold text-sm text-navy">${escapeHtml(a.title)}</h4>
-                    <p class="text-xs text-slate-700 leading-relaxed">${escapeHtml(a.summary)}</p>
-                  </article>`
-                  )
-                  .join("")}
-              </div>
-
-              <div class="lg:col-span-5 space-y-4">
-                <div class="bg-white border border-ledger rounded-lg p-4 space-y-2.5">
-                  <h3 class="font-mono text-xs uppercase tracking-wider font-semibold text-navy">Recommended Backup Routing Strategy</h3>
-                  <ul class="space-y-2 text-xs text-slate-700">
-                    ${rr.backup_routing_strategy
-                      .map((step, i) => `<li class="p-2.5 rounded bg-paper border border-ledger"><strong class="font-mono text-navy mr-1.5">0${i + 1}.</strong>${escapeHtml(step)}</li>`)
-                      .join("")}
-                  </ul>
-                </div>
-
-                <div class="bg-white border border-ledger rounded-lg p-4 space-y-2 text-xs font-mono">
-                  <h3 class="uppercase tracking-wider font-semibold text-navy">Verified Demurrage Breakdown (${rr.demurrage_breakdown.delay_days}d)</h3>
-                  <div class="flex justify-between py-1 border-b border-ledger"><span>Port Demurrage</span><span>${fmtInr(rr.demurrage_breakdown.demurrage_total_inr)}</span></div>
-                  <div class="flex justify-between py-1 border-b border-ledger"><span>Container Detention</span><span>${fmtInr(rr.demurrage_breakdown.detention_total_inr)}</span></div>
-                  <div class="flex justify-between py-1 border-b border-ledger"><span>LC Delay Penalty</span><span>${fmtInr(rr.demurrage_breakdown.lc_delay_penalty_inr)}</span></div>
-                  <div class="flex justify-between pt-1.5 font-bold text-navy text-sm"><span>Total Exposure</span><span>${fmtInr(rr.demurrage_breakdown.total_delay_cost_inr)}</span></div>
-                  <p class="text-[11px] text-slate-600">Approx. ${fmtMoney(rr.demurrage_breakdown.total_delay_cost_usd_est, "USD")} @ INR ${rr.demurrage_breakdown.fx_rate_inr_per_usd}/USD</p>
-                </div>
-              </div>
-            </div>
-
-            <!-- Delay Notice Email -->
-            <div class="bg-white border border-ledger rounded-lg p-4 space-y-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <h3 class="font-mono text-xs uppercase tracking-wider font-semibold text-navy">Ready-to-Send Delay Notice Email (Buyer &amp; Issuing Bank)</h3>
-                <div class="flex gap-2">
-                  <button type="button" id="ti-copy-delay-email" class="btn-tactile min-h-[36px] px-3 rounded bg-navy text-white text-xs font-semibold">Copy Delay Notice</button>
-                  <button type="button" id="ti-eml-delay-email" class="btn-tactile min-h-[36px] px-3 rounded border border-ledger bg-paper hover:border-navy text-navy text-xs font-semibold">Download .eml</button>
-                </div>
-              </div>
-              <pre class="code-scroll p-3.5 rounded bg-paper border border-ledger font-mono text-xs text-slate-900 whitespace-pre-wrap leading-relaxed max-h-[320px] overflow-auto">${escapeHtml(rr.delay_notice_email)}</pre>
-            </div>
-
-            ${renderGroundingSourcesHtml(rr.sources, rr.search_queries, rr)}
-          </div>`
-            : `<div class="bg-white border border-ledger rounded-lg p-8 text-center space-y-2"><p class="font-display font-bold text-base text-navy">Ready for Live Corridor Lookup</p><p class="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto">Adjust delay days or tariffs above to compute demurrage immediately, then click <strong>Run Live Route Intelligence</strong> to pull current Red Sea/Suez, congestion, and weather alerts grounded via Google Search.</p></div>`
-        }`
-          : `
-        <!-- PANEL D: Cargo Insurance, Incoterms 2020 & 8-Digit HS Market Advisor -->
-        <section class="bg-harbor text-white rounded-xl border border-slate-800 p-5 sm:p-6 space-y-5">
-          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-3">
-            <div>
-              <p class="font-mono text-[10px] uppercase tracking-wider text-amber-300 font-semibold">POST /api/trade-intel/advisory</p>
-              <h2 class="font-display font-bold text-lg">Marine Insurance, Incoterms 2020 &amp; 8-Digit ITC-HS Market Check</h2>
-            </div>
-            <button type="button" id="ti-run-advisory" ${state.advisoryBusy ? "disabled" : ""} class="btn-tactile min-h-[42px] px-5 rounded bg-brass-text hover:bg-brass-hover text-white text-xs font-semibold border border-amber-400/40">
-              ${state.advisoryBusy ? "Grounding HS & Insurance Data…" : "Run Live Insurance & HS Advisory"}
-            </button>
-          </div>
-
-          <div class="dark-inputs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs font-mono">
-            <label class="space-y-1 sm:col-span-2">
-              <span class="text-slate-300 block">Cargo Description</span>
-              <input id="adv-cargo" type="text" value="${escapeHtml(af.cargo_type)}" class="w-full min-h-[42px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 block">8-Digit ITC-HS Code</span>
-              <input id="adv-hs" type="text" value="${escapeHtml(af.hs_code)}" class="w-full min-h-[42px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 block">Origin Port</span>
-              <input id="adv-origin" type="text" value="${escapeHtml(af.origin_port)}" class="w-full min-h-[42px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 block">Destination Port</span>
-              <input id="adv-dest" type="text" value="${escapeHtml(af.destination_port)}" class="w-full min-h-[42px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs" />
-            </label>
-            <div class="grid grid-cols-2 gap-2">
-              <label class="space-y-1">
-                <span class="text-slate-300 block">Incoterm</span>
-                <select id="adv-incoterm" class="w-full min-h-[42px] px-2 rounded bg-harbor border border-white/20 text-white text-base sm:text-xs">
-                  ${["CIF", "FOB", "CFR", "FCA", "EXW", "DDP"]
-                    .map((code) => `<option value="${code}" ${af.incoterm === code ? "selected" : ""}>${code}</option>`)
-                    .join("")}
-                </select>
-              </label>
-              <label class="space-y-1">
-                <span class="text-slate-300 block">Value (USD)</span>
-                <input id="adv-val-usd" type="number" step="100" min="0" value="${escapeHtml(af.shipment_value_usd)}" class="w-full min-h-[42px] px-2 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs tabular-nums" />
-              </label>
-            </div>
-          </div>
-
-          ${state.advisoryBusy ? `<progress class="pipeline-progress" aria-label="Running trade advisory"></progress>` : ""}
-        </section>
-
-        ${
-          ar
-            ? `
-          <div class="space-y-5">
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <!-- Incoterms 2020 Matrix -->
-              <article class="bg-white border border-ledger rounded-lg p-5 space-y-3">
-                <div class="flex items-center justify-between gap-2 border-b border-ledger pb-2">
-                  <div>
-                    <p class="font-mono text-[10px] uppercase tracking-wider text-brass-text font-semibold">Deterministic ICC Incoterms 2020</p>
-                    <h3 class="font-display font-bold text-base text-navy">${escapeHtml(ar.incoterm_matrix.incoterm)} — ${escapeHtml(ar.incoterm_matrix.full_name)}</h3>
+                <article class="card-surface p-6 space-y-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="font-display font-bold text-base text-ocean-navy">Recommended Cover: ${escapeHtml(ar.insurance.recommended_clause)}</h3>
+                    <span class="font-mono text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 tabular-nums">Min 110%: ${fmtMoney(ar.insurance.minimum_insured_value_usd, "USD")}</span>
                   </div>
-                </div>
-                <dl class="space-y-2 text-xs">
-                  <div class="p-2.5 rounded bg-paper border border-ledger"><dt class="font-mono font-semibold text-navy">Seller Risk Ends At</dt><dd class="text-slate-700 mt-0.5">${escapeHtml(ar.incoterm_matrix.seller_risk_ends_at)}</dd></div>
-                  <div class="p-2.5 rounded bg-paper border border-ledger"><dt class="font-mono font-semibold text-navy">Buyer Risk Starts At</dt><dd class="text-slate-700 mt-0.5">${escapeHtml(ar.incoterm_matrix.buyer_risk_starts_at)}</dd></div>
-                  <div class="p-2.5 rounded bg-paper border border-ledger"><dt class="font-mono font-semibold text-navy">Insurance &amp; Freight Split</dt><dd class="text-slate-700 mt-0.5">${escapeHtml(ar.incoterm_matrix.insurance_obligation)} · ${escapeHtml(ar.incoterm_matrix.freight_obligation)}</dd></div>
-                  <div class="p-2.5 rounded bg-amber-50 border border-amber-200"><dt class="font-mono font-semibold text-brass-text">UCP 600 Bank Watchout</dt><dd class="text-slate-800 mt-0.5">${escapeHtml(ar.incoterm_matrix.ucp600_watchout)}</dd></div>
-                </dl>
-              </article>
-
-              <!-- Cargo Insurance Recommendation -->
-              <article class="bg-white border border-ledger rounded-lg p-5 space-y-3">
-                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-ledger pb-2">
-                  <div>
-                    <p class="font-mono text-[10px] uppercase tracking-wider text-brass-text font-semibold">Marine Cargo Insurance (UCP 600 Art. 28)</p>
-                    <h3 class="font-display font-bold text-base text-navy">${escapeHtml(ar.insurance.recommended_clause)}</h3>
+                  <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(ar.insurance.rationale)}</p>
+                  <div class="text-xs font-medium px-3 py-2 rounded-lg ${ar.insurance.war_and_srcc_addon_recommended ? "bg-amber-50 border border-amber-200 text-amber-900" : "bg-mist border border-hairline text-slate-700"}">
+                    War &amp; SRCC Rider: ${ar.insurance.war_and_srcc_addon_recommended ? `Recommended on ${escapeHtml(af.origin_port)} to ${escapeHtml(af.destination_port)} corridor` : "Optional for this lane"}
                   </div>
-                  <span class="font-mono text-xs font-bold px-2.5 py-1 rounded bg-emerald-50 border border-emerald-300 text-emerald-900 tabular-nums">Min 110%: ${fmtMoney(ar.insurance.minimum_insured_value_usd, "USD")}</span>
-                </div>
-                <p class="text-xs text-slate-700 leading-relaxed">${escapeHtml(ar.insurance.rationale)}</p>
-                <div class="text-xs font-mono px-2.5 py-1.5 rounded ${ar.insurance.war_and_srcc_addon_recommended ? "bg-amber-50 border border-amber-300 text-brass-text" : "bg-paper border border-ledger text-slate-700"}">
-                  War &amp; SRCC Rider: ${ar.insurance.war_and_srcc_addon_recommended ? `STRONGLY RECOMMENDED (${escapeHtml(af.origin_port)} → ${escapeHtml(af.destination_port)} elevated-risk maritime lane)` : "Optional based on carrier routing"}
-                </div>
-                <div class="space-y-1.5">
-                  <p class="font-mono text-[11px] font-semibold text-navy uppercase">Quote-Comparison Checkpoints</p>
                   <ul class="space-y-1 text-xs text-slate-700 list-disc pl-4">
                     ${ar.insurance.quote_comparison_checkpoints.map((pt) => `<li>${escapeHtml(pt)}</li>`).join("")}
                   </ul>
+                </article>
+              </div>
+
+              <article class="card-surface p-6 space-y-4">
+                <h3 class="font-display font-bold text-lg text-ocean-navy">HS ${escapeHtml(ar.hs_market.normalized_8digit)} — ${escapeHtml(ar.hs_market.product_chapter_summary)}</h3>
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+                  <div class="p-3.5 rounded-lg bg-mist border border-hairline space-y-1.5">
+                    <p class="font-semibold text-ocean-navy">Top Importing Markets</p>
+                    <ul class="space-y-1 text-slate-600 list-disc pl-4">${ar.hs_market.top_importing_markets.map((m) => `<li>${escapeHtml(m)}</li>`).join("")}</ul>
+                  </div>
+                  <div class="p-3.5 rounded-lg bg-mist border border-hairline space-y-1.5">
+                    <p class="font-semibold text-ocean-navy">Tariffs &amp; Certificates</p>
+                    <ul class="space-y-1 text-slate-600 list-disc pl-4">${ar.hs_market.typical_tariffs_and_certs.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>
+                  </div>
+                  <div class="p-3.5 rounded-lg bg-emerald-50/70 border border-emerald-200 space-y-1.5">
+                    <p class="font-semibold text-emerald-900">Indian Export Incentives</p>
+                    <ul class="space-y-1 text-emerald-950 list-disc pl-4">${ar.hs_market.indian_export_incentives.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>
+                  </div>
+                  <div class="p-3.5 rounded-lg bg-amber-50/70 border border-amber-200 space-y-1.5">
+                    <p class="font-semibold text-amber-900">Compliance Watchouts</p>
+                    <ul class="space-y-1 text-amber-950 list-disc pl-4">${ar.hs_market.compliance_watchouts.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>
+                  </div>
                 </div>
               </article>
-            </div>
 
-            <!-- 8-Digit ITC-HS Market, Tariff & RoDTEP Panel -->
-            <article class="bg-white border border-ledger rounded-lg p-5 space-y-4">
-              <div class="border-b border-ledger pb-2.5">
-                <p class="font-mono text-[10px] uppercase tracking-wider text-brass-text font-semibold">Google Search-Grounded ITC-HS Market &amp; Duty Check</p>
-                <h3 class="font-display font-bold text-lg text-navy">HS ${escapeHtml(ar.hs_market.normalized_8digit)} — ${escapeHtml(ar.hs_market.product_chapter_summary)}</h3>
-              </div>
-              <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                <div class="p-3 rounded bg-paper border border-ledger space-y-1.5">
-                  <p class="font-mono font-semibold text-navy uppercase">Top Importing Markets</p>
-                  <ul class="space-y-1 text-slate-700 list-disc pl-4">${ar.hs_market.top_importing_markets.map((m) => `<li>${escapeHtml(m)}</li>`).join("")}</ul>
-                </div>
-                <div class="p-3 rounded bg-paper border border-ledger space-y-1.5">
-                  <p class="font-mono font-semibold text-navy uppercase">Tariffs &amp; Certificates</p>
-                  <ul class="space-y-1 text-slate-700 list-disc pl-4">${ar.hs_market.typical_tariffs_and_certs.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>
-                </div>
-                <div class="p-3 rounded bg-emerald-50/60 border border-emerald-200 space-y-1.5">
-                  <p class="font-mono font-semibold text-emerald-900 uppercase">Indian Export Incentives</p>
-                  <ul class="space-y-1 text-emerald-950 list-disc pl-4">${ar.hs_market.indian_export_incentives.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>
-                </div>
-                <div class="p-3 rounded bg-amber-50/60 border border-amber-200 space-y-1.5">
-                  <p class="font-mono font-semibold text-brass-text uppercase">Compliance Watchouts</p>
-                  <ul class="space-y-1 text-slate-800 list-disc pl-4">${ar.hs_market.compliance_watchouts.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>
-                </div>
-              </div>
-            </article>
-
-            ${renderGroundingSourcesHtml(ar.sources, ar.search_queries, ar)}
-          </div>`
-            : `<div class="bg-white border border-ledger rounded-lg p-8 text-center space-y-2"><p class="font-display font-bold text-base text-navy">Ready for Live Insurance &amp; HS Code Advisory</p><p class="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto">Select an Incoterm and 8-digit ITC-HS code above, then click <strong>Run Live Insurance &amp; HS Advisory</strong> to generate ICC-A/B/C coverage rules, buyer/seller risk transfer, and Google Search-grounded destination tariffs &amp; RoDTEP guidance.</p></div>`
-        }`
-      }
-    </div>`;
-}
-
-// ---------------------------------------------------------------------------
-// VIEW 4: /documents (Document Vault — Supports BOTH Sample & Uploaded PDFs)
-// ---------------------------------------------------------------------------
-
-function viewDocuments() {
-  const docs = getActiveDocumentList();
-  const isUploaded = state.packetMeta?.scenario === "uploaded" && docs.length > 0 && !docs[0].isSample;
-  const digests = state.packetMeta?.document_digests || [];
-  const digestByName = Object.fromEntries(digests.map((d) => [d.filename, d]));
-  const activeDoc = docs.find((d) => d.key === state.vaultPdfFile) || docs[0];
-
-  return `
-    <div class="max-w-7xl mx-auto p-4 sm:p-8 space-y-6">
-      <div class="flex flex-wrap items-end justify-between gap-4 border-b border-ledger pb-4">
-        <div>
-          <p class="font-mono text-[11px] uppercase tracking-wider text-brass-text font-semibold">Verified Trade Instrument Vault</p>
-          <h1 class="display-h2 font-display font-extrabold text-2xl sm:text-3xl text-navy mt-1">
-            ${isUploaded ? "Active Uploaded Export PDFs" : "Bundled Pune Export PDFs & Integrity Hashes"}
-          </h1>
-          <p class="text-sm text-slate-600 mt-1">
-            ${
-              isUploaded
-                ? "Inspect your uploaded PDF instruments directly in browser memory (zero server-disk persistence)."
-                : "Inspect the actual generated ReportLab documents alongside server-computed SHA-256 checksums."
-            }
-          </p>
-        </div>
-        <a href="/workbench" data-nav="/workbench" class="btn-tactile min-h-[44px] px-4 py-2 rounded-md bg-navy hover:bg-navy-hover text-white text-xs font-semibold inline-flex items-center">
-          Open in Workbench →
-        </a>
-      </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-        ${docs
-          .map((f) => {
-            const d = digestByName[f.key];
-            const active = activeDoc.key === f.key;
-            return `
-              <button type="button" data-vault-pdf="${escapeHtml(f.key)}" class="btn-tactile text-left p-4 rounded-lg border ${
-                active ? "border-navy bg-navy text-white" : "border-ledger bg-white text-slate-900 hover:border-navy"
-              } space-y-2">
-                <div class="flex items-center justify-between font-mono text-[11px]">
-                  <span class="px-1.5 py-0.5 rounded ${active ? "bg-brass-text text-white" : "bg-navy-soft text-navy"} font-semibold">${escapeHtml(f.short)}</span>
-                  <span class="${active ? "text-slate-300" : "text-slate-600"} tabular-nums">${d ? `${(d.size_bytes / 1024).toFixed(1)} KB` : "PDF"}</span>
-                </div>
-                <p class="font-display font-bold text-sm leading-snug truncate">${escapeHtml(f.label)}</p>
-                <p class="font-mono text-[10px] ${active ? "text-amber-200" : "text-slate-600"} truncate">${escapeHtml(f.role)}</p>
-                ${d ? `<p class="font-mono text-[10px] ${active ? "text-slate-300" : "text-slate-600"} truncate" title="${escapeHtml(d.sha256)}">SHA-256: ${d.sha256.slice(0, 16)}…</p>` : ""}
-              </button>`;
-          })
-          .join("")}
-      </div>
-
-      <div class="bg-white border border-ledger rounded-lg overflow-hidden">
-        <div class="px-4 py-3 bg-paper border-b border-ledger flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span class="font-mono font-semibold text-navy">${escapeHtml(activeDoc.key)}</span>
-          <a href="${escapeHtml(activeDoc.url)}" target="_blank" rel="noopener" class="font-mono font-semibold text-navy underline hover:text-brass-text">Download / Open Fullscreen PDF ↗</a>
-        </div>
-        <iframe src="${escapeHtml(activeDoc.url)}" title="Document Vault PDF Viewer" class="w-full h-[420px] sm:h-[640px] bg-slate-100 border-0"></iframe>
-      </div>
-    </div>`;
-}
-
-// ---------------------------------------------------------------------------
-// VIEW 5: /rules (20-Rule Deterministic Catalog + Dynamic Boundary Sandbox)
-// ---------------------------------------------------------------------------
-
-function viewRules() {
-  const report = state.sandboxReport || state.report;
-  const evalMap = Object.fromEntries((report?.rule_evaluations || []).map((e) => [e.id, e]));
-  const catalog = state.rulesCatalog.length ? state.rulesCatalog : (report?.rule_evaluations || []);
-
-  const filtered = catalog.filter((r) => {
-    const status = evalMap[r.id]?.status || "SKIPPED";
-    if (state.ruleFilterStatus !== "ALL" && status !== state.ruleFilterStatus) return false;
-    if (state.ruleFilterCategory !== "ALL" && r.category !== state.ruleFilterCategory) return false;
-    return true;
-  });
-
-  const d = state.sandboxDraft;
-  const cats = ["ALL", "UCP 600", "ISBP 821", "Incoterms 2020", "ICEGATE / DGFT", "Completeness"];
-  const edgeAmt = d ? computeOverdrawEdgeAmount(d) : 0;
-  const ccy = d?.baseBundle?.letter_of_credit?.currency || "USD";
-
-  return `
-    <div class="max-w-7xl mx-auto p-4 sm:p-8 space-y-6">
-      <div class="flex flex-wrap items-end justify-between gap-4 border-b border-ledger pb-4">
-        <div>
-          <p class="font-mono text-[11px] uppercase tracking-wider text-brass-text font-semibold">Zero-LLM Pure Python Engine</p>
-          <h1 class="display-h2 font-display font-extrabold text-2xl sm:text-3xl text-navy mt-1">Deterministic Rule Catalog &amp; Live Boundary Sandbox</h1>
-          <p class="text-sm text-slate-600 mt-1">Every rule executes via <code class="font-mono text-navy">POST /api/verify-bundle</code> with exact <code class="font-mono text-navy">Decimal</code> math. Test cent-level boundaries right here.</p>
-        </div>
-        <div class="font-mono text-xs bg-white border border-ledger rounded-md px-3 py-2 text-navy tabular-nums">
-          ${report?.rules_passed ?? 0} PASS · ${report?.discrepancy_count ?? 0} FAIL · ${(report?.rule_evaluations || []).filter((e) => e.status === "SKIPPED").length} SKIPPED
-        </div>
-      </div>
-
-      ${
-        d
-          ? `
-        <!-- Live Boundary Sandbox Form (100% Dynamic Presets) -->
-        <section class="bg-harbor text-white rounded-xl border border-slate-800 p-5 sm:p-6 space-y-4">
-          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-3">
-            <div>
-              <p class="font-mono text-[10px] uppercase tracking-wider text-amber-300 font-semibold">Interactive Server Sandbox (POST /api/verify-bundle)</p>
-              <h2 class="font-display font-bold text-lg">Mutate document fields and test real Decimal &amp; UCP 600 boundaries</h2>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" id="sb-preset-edge" class="btn-tactile min-h-[38px] px-3 rounded bg-white/10 hover:bg-white/20 text-xs font-mono border border-white/20">Try ${escapeHtml(fmtMoney(edgeAmt, ccy))} (+0.01 Overdraw)</button>
-              <button type="button" id="sb-preset-clean" class="btn-tactile min-h-[38px] px-3 rounded bg-white/10 hover:bg-white/20 text-xs font-mono border border-white/20">Make Compliant</button>
-              <button type="button" id="sb-run" class="btn-tactile min-h-[40px] px-4 rounded bg-brass-text hover:bg-brass-hover text-white text-xs font-semibold border border-amber-400/40">Verify Live (${report?.processing_ms ?? 1} ms)</button>
-              <button type="button" id="sb-apply-wb" class="btn-tactile min-h-[40px] px-3 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold">Apply to Workbench</button>
-            </div>
-          </div>
-
-          <div class="dark-inputs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
-            <label class="space-y-1">
-              <span class="text-slate-300 block">B/L On-Board Date (LC ≤ ${escapeHtml(d.lc_latest_shipment)})</span>
-              <input id="sb-bl-date" type="date" value="${escapeHtml(d.bl_shipped_date)}" class="w-full min-h-[44px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 block">Invoice ${escapeHtml(ccy)} (Tol. +${escapeHtml(d.lc_tolerance_pct)}%)</span>
-              <input id="sb-inv-amt" type="number" min="0" step="0.01" value="${escapeHtml(d.invoice_amount)}" class="w-full min-h-[44px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs tabular-nums" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 block">B/L Gross Wt kg (PL: ${escapeHtml(d.pl_gross_weight)})</span>
-              <input id="sb-bl-wt" type="number" min="0" step="0.01" value="${escapeHtml(d.bl_gross_weight)}" class="w-full min-h-[44px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs tabular-nums" />
-            </label>
-            <label class="space-y-1">
-              <span class="text-slate-300 block">Invoice ITC-HS Code</span>
-              <input id="sb-inv-hs" type="text" value="${escapeHtml(d.inv_hs)}" class="w-full min-h-[44px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs" />
-            </label>
-            <label class="space-y-1 sm:col-span-2">
-              <span class="text-slate-300 block">Invoice Goods Description</span>
-              <input id="sb-inv-goods" type="text" value="${escapeHtml(d.inv_goods)}" class="w-full min-h-[44px] px-2.5 rounded bg-white/10 border border-white/20 text-white text-base sm:text-xs" />
-            </label>
-            <label class="flex items-center gap-2.5 pt-5 cursor-pointer">
-              <input id="sb-rodtep" type="checkbox" ${d.rodtep_present ? "checked" : ""} class="w-4 h-4 accent-amber-500" />
-              <span class="text-slate-200">RoDTEP Declaration Present</span>
-            </label>
-            <label class="flex items-center gap-2.5 pt-5 cursor-pointer">
-              <input id="sb-clean" type="checkbox" ${d.bl_clean ? "checked" : ""} class="w-4 h-4 accent-amber-500" />
-              <span class="text-slate-200">Clean On Board B/L (Art. 27)</span>
-            </label>
-          </div>
-        </section>`
+              ${renderGroundingSourcesHtml(ar.sources, ar.search_queries, ar)}
+            </div>`
           : ""
       }
-
-      <!-- Filter Chips -->
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap gap-1.5">
-          ${["ALL", "FAIL", "PASS", "SKIPPED"]
-            .map(
-              (s) => `
-            <button type="button" data-rf-status="${s}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded font-mono text-xs border ${
-              state.ruleFilterStatus === s ? "bg-navy text-white border-navy" : "bg-white text-navy border-ledger hover:border-navy"
-            }">${s}</button>`
-            )
-            .join("")}
-        </div>
-        <div class="flex flex-wrap gap-1.5">
-          ${cats
-            .map(
-              (c) => `
-            <button type="button" data-rf-cat="${escapeHtml(c)}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-2.5 rounded font-mono text-[11px] border ${
-              state.ruleFilterCategory === c ? "bg-brass-text text-white border-brass-text" : "bg-white text-slate-700 border-ledger hover:border-navy"
-            }">${escapeHtml(c)}</button>`
-            )
-            .join("")}
-        </div>
-      </div>
-
-      <!-- Declarative Rule Cards -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-        ${filtered
-          .map((rule) => {
-            const ev = evalMap[rule.id];
-            const st = ev?.status || "SKIPPED";
-            const badge =
-              st === "FAIL" ? "bg-red-700 text-white" : st === "PASS" ? "bg-emerald-700 text-white" : "bg-slate-200 text-slate-700";
-            return `
-              <article class="min-w-0 bg-white border ${st === "FAIL" ? "border-red-300" : "border-ledger"} rounded-lg p-4 space-y-2.5">
-                <div class="flex items-start justify-between gap-2">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="font-mono text-[10px] font-semibold px-2 py-0.5 rounded ${badge}">${st}</span>
-                    <span class="font-mono text-xs font-bold text-navy">${escapeHtml(rule.id)}</span>
-                    <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-navy-soft text-navy">${escapeHtml(rule.category)}</span>
-                  </div>
-                  <span class="font-mono text-[10px] font-semibold text-slate-600">${escapeHtml(rule.severity)}</span>
-                </div>
-                <h3 class="font-display font-bold text-sm text-navy">${escapeHtml(rule.title)}</h3>
-                <p class="font-mono text-[11px] bg-paper border border-ledger rounded px-2.5 py-1.5 text-slate-900 overflow-x-auto">${escapeHtml(rule.formula)}</p>
-                <p class="text-xs text-slate-600">${escapeHtml(ev?.detail || rule.description || "")}</p>
-                <p class="font-mono text-[10px] text-slate-600">${escapeHtml(rule.standard_ref)}</p>
-              </article>`;
-          })
-          .join("") || `<p class="text-sm text-slate-600 col-span-2 p-6 bg-white border border-ledger rounded-lg">No rules match the current filter.</p>`}
-      </div>
     </div>`;
 }
 
 // ---------------------------------------------------------------------------
-// VIEW 6: /api-console (Live Endpoint Runner, SDK Snippets & Security Ledger)
+// VIEW 6: /developers (Discreet Engineering Hub: /rules, /documents, /api-console)
 // ---------------------------------------------------------------------------
 
 function getSdkSnippet(lang) {
   const origin = window.location.origin;
   if (lang === "powershell") {
-    return `# Live Pune 4-trap audit (instant JSON)\nInvoke-RestMethod "${origin}/api/sample-packet?scenario=trapped" | ConvertTo-Json -Depth 6\n\n# Live Google Search Route Disruption & Demurrage\nInvoke-RestMethod -Method Post "${origin}/api/trade-intel/route" -ContentType "application/json" -Body '{"origin_port":"INNSA — JNPT Mumbai","destination_port":"NLRTM — Rotterdam","delay_days":5}'\n\n# Upload PDFs for live Gemini 4 extraction\ncurl.exe -X POST "${origin}/api/audit" -F "files=@01_Letter_of_Credit.pdf" -F "files=@02_Commercial_Invoice.pdf"`;
+    return `Invoke-RestMethod "${origin}/api/sample-packet?scenario=trapped" | ConvertTo-Json -Depth 6\ncurl.exe -X POST "${origin}/api/audit" -F "files=@01_Letter_of_Credit.pdf" -F "files=@02_Commercial_Invoice.pdf"`;
   }
   if (lang === "python") {
-    return `import httpx\n\n# 1. Multimodal PDF Audit (Layer 1 Gemini 4 + Layer 2 Deterministic Python)\nwith open("01_Letter_of_Credit.pdf", "rb") as f1, open("02_Commercial_Invoice.pdf", "rb") as f2:\n    report = httpx.post("${origin}/api/audit", files=[("files", f1), ("files", f2)], timeout=120.0).json()\n\n# 2. Download Executive ReportLab PDF\npdf_bytes = httpx.post("${origin}/api/audit/report-pdf", json=report).content\n\n# 3. Live Google Search Route Disruption & Demurrage\nroute = httpx.post("${origin}/api/trade-intel/route", json={"origin_port": "INNSA — JNPT Mumbai", "destination_port": "NLRTM — Rotterdam", "delay_days": 5}, timeout=90.0).json()`;
+    return `import httpx\n\nwith open("01_Letter_of_Credit.pdf", "rb") as f1, open("02_Commercial_Invoice.pdf", "rb") as f2:\n    report = httpx.post("${origin}/api/audit", files=[("files", f1), ("files", f2)], timeout=120.0).json()\npdf_bytes = httpx.post("${origin}/api/audit/report-pdf", json=report).content`;
   }
-  return `# Health, model fallback chain & upload caps\ncurl -s "${origin}/health" | jq .\n\n# Closed-loop inline Fix & Re-Audit\ncurl -s -X POST "${origin}/api/reaudit" -H "Content-Type: application/json" -d @bundle.json\n\n# Live Google Search Route Disruption + Demurrage\ncurl -s -X POST "${origin}/api/trade-intel/route" -H "Content-Type: application/json" \\\n  -d '{"origin_port":"INNSA — JNPT Mumbai","destination_port":"NLRTM — Rotterdam","delay_days":5}'`;
+  return `curl -s "${origin}/health" | jq .\ncurl -s -X POST "${origin}/api/trade-intel/route" -H "Content-Type: application/json" -d '{"origin_port":"INNSA","destination_port":"NLRTM","delay_days":5}'`;
 }
 
-function viewApiConsole() {
+function viewDevelopers() {
+  const activeTab = state.devTab;
+  const report = state.sandboxReport || state.report;
+  const evalMap = Object.fromEntries((report?.rule_evaluations || []).map((e) => [e.id, e]));
+  const catalog = state.rulesCatalog.length ? state.rulesCatalog : (report?.rule_evaluations || []);
+  const filtered = catalog.filter((r) => {
+    const status = evalMap[r.id]?.status || "SKIPPED";
+    if (state.ruleFilterStatus !== "ALL" && status !== state.ruleFilterStatus) return false;
+    return true;
+  });
+  const d = state.sandboxDraft;
+  const edgeAmt = d ? computeOverdrawEdgeAmount(d) : 0;
+  const ccy = d?.baseBundle?.letter_of_credit?.currency || "USD";
+  const docs = getActiveDocumentList();
+  const activeDoc = docs.find((doc) => doc.key === state.vaultPdfFile) || docs[0];
+  const digests = state.packetMeta?.document_digests || [];
+  const digestByName = Object.fromEntries(digests.map((dg) => [dg.filename, dg]));
   const endpoints = [
-    ["health", "GET", "/health", "Liveness, active model, fallback chain & upload caps"],
-    ["rules", "GET", "/api/rules", "Single-source-of-truth declarative catalog (20 rules)"],
-    ["sample_trapped", "GET", "/api/sample-packet?scenario=trapped", "4-trap Pune packet + SHA-256 digests + proof trace"],
-    ["sample_clean", "GET", "/api/sample-packet?scenario=clean", "Compliant 0-discrepancy reference packet"],
-    ["reaudit", "POST", "/api/reaudit", "Closed-loop Fix & Re-Audit over active bundle (0 LLM calls)"],
-    ["report_pdf", "POST", "/api/audit/report-pdf", "Generate & verify executive ReportLab PDF stream (%PDF-)"],
-    ["trade_intel_route", "POST", "/api/trade-intel/route", "Live Google Search route disruptions + demurrage math"],
-    ["trade_intel_advisory", "POST", "/api/trade-intel/advisory", "Incoterms 2020 + ICC insurance + live HS market check"],
+    ["health", "GET", "/health", "Service readiness, active model & fallback chain"],
+    ["rules", "GET", "/api/rules", "20-rule deterministic verification catalog"],
+    ["sample_trapped", "GET", "/api/sample-packet?scenario=trapped", "4-trap Pune shipment + SHA-256 digests"],
+    ["sample_clean", "GET", "/api/sample-packet?scenario=clean", "0-discrepancy compliant shipment"],
+    ["verify_bundle", "POST", "/api/verify-bundle", "Run 20-rule verifier on raw JSON bundle"],
+    ["reaudit", "POST", "/api/reaudit", "Deterministic inline fix & re-verification"],
+    ["report_pdf", "POST", "/api/audit/report-pdf", "Executive ReportLab PDF stream (%PDF-)"],
+    ["trade_intel_route", "POST", "/api/trade-intel/route", "Google Search route alerts + demurrage"],
+    ["trade_intel_advisory", "POST", "/api/trade-intel/advisory", "Incoterms 2020 + insurance + HS market check"],
   ];
-  const res = state.apiConsoleResult;
+  const apiRes = state.apiConsoleResult;
 
   return `
-    <div class="max-w-7xl mx-auto p-4 sm:p-8 space-y-6">
-      <div class="flex flex-wrap items-end justify-between gap-4 border-b border-ledger pb-4">
-        <div>
-          <p class="font-mono text-[11px] uppercase tracking-wider text-brass-text font-semibold">Developer &amp; Evaluator Console</p>
-          <h1 class="display-h2 font-display font-extrabold text-2xl sm:text-3xl text-navy mt-1">REST API, Live Runner &amp; Security Posture</h1>
-          <p class="text-sm text-slate-600 mt-1">Stateless FastAPI container listening on <code class="font-mono text-navy">0.0.0.0:$PORT</code> — Cloud Run ready.</p>
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+      <div class="flex flex-wrap items-end justify-between gap-4 border-b border-hairline pb-5">
+        <div class="space-y-1">
+          <h1 class="display-h2 font-display font-bold text-2xl sm:text-3xl text-ocean-navy">Developers &amp; Verification Architecture</h1>
+          <p class="text-sm text-slate-600">Inspect the 20-rule deterministic Python verifier, test cent-level Decimal boundaries, verify SHA-256 PDF integrity, and invoke REST endpoints live.</p>
         </div>
-        <div class="flex gap-2">
-          <a href="/docs" target="_blank" rel="noopener" class="btn-tactile min-h-[42px] px-4 py-2 rounded bg-navy text-white text-xs font-semibold inline-flex items-center">Swagger UI ↗</a>
-          <a href="/openapi.json" target="_blank" rel="noopener" class="btn-tactile min-h-[42px] px-4 py-2 rounded border border-ledger bg-white text-navy text-xs font-semibold inline-flex items-center">openapi.json ↗</a>
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-mono text-xs px-3 py-1.5 rounded-lg bg-white border border-hairline text-ocean-navy">
+            ${state.health.gemini_configured ? `Live: ${escapeHtml(state.health.model)}` : `Offline: ${escapeHtml(state.health.model)}`}
+          </span>
+          <a href="/docs" target="_blank" rel="noopener" class="btn-tactile min-h-[44px] sm:min-h-[40px] px-4 rounded-lg bg-ocean-navy text-white text-xs font-semibold inline-flex items-center">OpenAPI Swagger</a>
         </div>
       </div>
 
-      <!-- Live Endpoint Runner -->
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div class="lg:col-span-5 space-y-2">
-          ${endpoints
-            .map(
-              ([key, method, path, desc]) => `
-            <button type="button" data-run-api="${key}" ${state.apiConsoleBusy ? "disabled" : ""} class="btn-tactile w-full text-left p-3 rounded-lg border ${
-              res?.endpointKey === key ? "border-navy bg-navy-soft/70" : "border-ledger bg-white hover:border-navy"
-            } space-y-1">
-              <div class="flex items-center gap-2 font-mono text-xs">
-                <span class="px-1.5 py-0.5 rounded font-semibold ${method === "POST" ? "bg-brass-text text-white" : "bg-navy text-white"}">${method}</span>
-                <span class="font-semibold text-navy truncate">${escapeHtml(path)}</span>
-              </div>
-              <p class="text-xs text-slate-600">${escapeHtml(desc)}</p>
-            </button>`
-            )
-            .join("")}
-        </div>
+      <!-- Developer Sub-Tabs -->
+      <div class="bg-white border border-hairline rounded-xl px-4 tab-scroller" role="tablist" aria-label="Developer tools">
+        <button type="button" role="tab" aria-selected="${activeTab === "rules"}" data-dev-tab="rules" class="tab-item">20-Rule Engine &amp; Sandbox</button>
+        <button type="button" role="tab" aria-selected="${activeTab === "documents"}" data-dev-tab="documents" class="tab-item">Document Vault &amp; SHA-256</button>
+        <button type="button" role="tab" aria-selected="${activeTab === "api"}" data-dev-tab="api" class="tab-item">Live REST API Console</button>
+      </div>
 
-        <div class="lg:col-span-7 bg-harbor text-white rounded-lg border border-slate-800 overflow-hidden">
-          <div class="px-4 py-2.5 border-b border-white/15 flex items-center justify-between text-xs font-mono">
-            <span>${state.apiConsoleBusy ? "Executing live request…" : res ? `RESPONSE · HTTP ${res.status} · ${res.ms} ms` : "Click any endpoint on the left to execute live"}</span>
-            ${res ? `<button type="button" id="api-copy-resp" class="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-white text-[11px]">Copy JSON</button>` : ""}
+      ${
+        activeTab === "rules"
+          ? `
+        <div class="space-y-6">
+          ${
+            d
+              ? `<section class="rounded-xl bg-ocean-navy text-white p-6 space-y-4">
+                  <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/15">
+                    <div>
+                      <h2 class="font-display font-bold text-lg">Live Decimal Boundary Sandbox</h2>
+                      <p class="text-xs text-slate-300">Executes zero-LLM Python Decimal verification (${report?.rules_passed ?? 0} PASS · ${report?.discrepancy_count ?? 0} FAIL · ${report?.processing_ms ?? 1} ms).</p>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                      <button type="button" id="sb-preset-edge" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-mono border border-white/20">Try ${escapeHtml(fmtMoney(edgeAmt, ccy))} (+0.01)</button>
+                      <button type="button" id="sb-preset-clean" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-mono border border-white/20">Make Compliant</button>
+                      <button type="button" id="sb-run" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">Verify Live</button>
+                      <button type="button" id="sb-apply-wb" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold">Apply to Audit</button>
+                    </div>
+                  </div>
+                  <div class="dark-inputs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
+                    <label class="space-y-1"><span class="text-slate-300 block">B/L Date (LC ≤ ${escapeHtml(d.lc_latest_shipment)})</span><input id="sb-bl-date" type="date" value="${escapeHtml(d.bl_shipped_date)}" class="w-full min-h-[44px] px-2.5 rounded-lg bg-white/10 border border-white/20 text-white text-base sm:text-xs" /></label>
+                    <label class="space-y-1"><span class="text-slate-300 block">Invoice ${escapeHtml(ccy)} (+${escapeHtml(d.lc_tolerance_pct)}%)</span><input id="sb-inv-amt" type="number" min="0" step="0.01" value="${escapeHtml(d.invoice_amount)}" class="w-full min-h-[44px] px-2.5 rounded-lg bg-white/10 border border-white/20 text-white text-base sm:text-xs tabular-nums" /></label>
+                    <label class="space-y-1"><span class="text-slate-300 block">B/L Gross Wt kg (PL: ${escapeHtml(d.pl_gross_weight)})</span><input id="sb-bl-wt" type="number" min="0" step="0.01" value="${escapeHtml(d.bl_gross_weight)}" class="w-full min-h-[44px] px-2.5 rounded-lg bg-white/10 border border-white/20 text-white text-base sm:text-xs tabular-nums" /></label>
+                    <label class="space-y-1"><span class="text-slate-300 block">Invoice HS Code</span><input id="sb-inv-hs" type="text" value="${escapeHtml(d.inv_hs)}" class="w-full min-h-[44px] px-2.5 rounded-lg bg-white/10 border border-white/20 text-white text-base sm:text-xs" /></label>
+                    <label class="space-y-1 sm:col-span-2"><span class="text-slate-300 block">Invoice Goods Description</span><input id="sb-inv-goods" type="text" value="${escapeHtml(d.inv_goods)}" class="w-full min-h-[44px] px-2.5 rounded-lg bg-white/10 border border-white/20 text-white text-base sm:text-xs" /></label>
+                    <label class="flex items-center gap-2 pt-5 cursor-pointer"><input id="sb-rodtep" type="checkbox" ${d.rodtep_present ? "checked" : ""} class="w-4 h-4 accent-blue-500" /><span class="text-slate-200">RoDTEP Present</span></label>
+                    <label class="flex items-center gap-2 pt-5 cursor-pointer"><input id="sb-clean" type="checkbox" ${d.bl_clean ? "checked" : ""} class="w-4 h-4 accent-blue-500" /><span class="text-slate-200">Clean On Board B/L</span></label>
+                  </div>
+                </section>`
+              : ""
+          }
+          <div class="flex flex-wrap gap-2">
+            ${["ALL", "FAIL", "PASS", "SKIPPED"].map((s) => `<button type="button" data-rf-status="${s}" class="btn-tactile min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg font-mono text-xs border ${state.ruleFilterStatus === s ? "bg-brand text-white border-brand" : "bg-white text-ocean-navy border-hairline"}">${s}</button>`).join("")}
           </div>
-          ${state.apiConsoleBusy ? `<div class="px-4 pt-3"><progress class="pipeline-progress" aria-label="Executing API call"></progress></div>` : ""}
-          <pre class="code-scroll p-4 text-xs font-mono text-slate-100 overflow-auto max-h-[480px]">${escapeHtml(res ? JSON.stringify(res.json, null, 2) : "// Ready — live HTTP response JSON will appear here.")}</pre>
-        </div>
-      </div>
-
-      <!-- SDK / CLI Snippets -->
-      <div class="bg-white border border-ledger rounded-lg overflow-hidden">
-        <div class="px-4 py-2.5 bg-paper border-b border-ledger flex flex-wrap items-center justify-between gap-2">
-          <div class="flex gap-1.5">
-            ${["curl", "powershell", "python"]
-              .map(
-                (lang) => `
-              <button type="button" data-sdk-lang="${lang}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded font-mono text-xs border ${
-                state.apiSnippetLang === lang ? "bg-navy text-white border-navy" : "bg-white text-slate-700 border-ledger hover:border-navy"
-              }">${lang}</button>`
-              )
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+            ${filtered
+              .map((rule) => {
+                const ev = evalMap[rule.id];
+                const st = ev?.status || "SKIPPED";
+                const badge = st === "FAIL" ? "bg-red-100 text-red-800" : st === "PASS" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600";
+                return `
+                  <article class="card-surface p-4 space-y-2">
+                    <div class="flex items-center justify-between gap-2 text-xs">
+                      <div class="flex items-center gap-2"><span class="font-mono font-semibold px-2 py-0.5 rounded ${badge}">${escapeHtml(st)}</span><span class="font-mono font-bold text-ocean-navy">${escapeHtml(rule.id)}</span></div>
+                      <span class="font-mono text-slate-500">${escapeHtml(rule.standard_ref)}</span>
+                    </div>
+                    <h3 class="font-display font-bold text-sm text-ocean-navy">${escapeHtml(rule.title)}</h3>
+                    <p class="font-mono text-[11px] bg-mist border border-hairline rounded px-2.5 py-1.5 text-slate-800 overflow-x-auto">${escapeHtml(rule.formula)}</p>
+                    <p class="text-xs text-slate-600">${escapeHtml(ev?.detail || rule.description || "")}</p>
+                  </article>`;
+              })
               .join("")}
           </div>
-          <button type="button" id="api-copy-snippet" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded bg-navy text-white text-xs font-semibold">Copy Snippet</button>
-        </div>
-        <pre class="code-scroll p-4 bg-harbor text-slate-100 font-mono text-xs overflow-auto">${escapeHtml(getSdkSnippet(state.apiSnippetLang))}</pre>
-      </div>
+        </div>`
+          : activeTab === "documents"
+          ? `
+        <div class="space-y-5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            ${docs
+              .map((f) => {
+                const dg = digestByName[f.key];
+                const active = activeDoc.key === f.key;
+                return `
+                  <button type="button" data-vault-pdf="${escapeHtml(f.key)}" class="btn-tactile text-left p-4 rounded-xl border ${active ? "border-brand bg-brand text-white" : "border-hairline bg-white text-slate-900 hover:border-brand"} space-y-1.5">
+                    <div class="flex justify-between font-mono text-xs"><span>${escapeHtml(f.short)}</span><span class="tabular-nums">${dg ? `${(dg.size_bytes / 1024).toFixed(1)} KB` : "PDF"}</span></div>
+                    <p class="font-display font-bold text-sm truncate">${escapeHtml(f.label)}</p>
+                    ${dg ? `<p class="font-mono text-[10px] opacity-80 truncate" title="${escapeHtml(dg.sha256)}">SHA-256: ${dg.sha256.slice(0, 16)}…</p>` : ""}
+                  </button>`;
+              })
+              .join("")}
+          </div>
+          <div class="card-surface overflow-hidden">
+            <div class="px-4 py-3 bg-mist border-b border-hairline flex justify-between items-center text-xs">
+              <span class="font-mono font-semibold text-ocean-navy">${escapeHtml(activeDoc.key)}</span>
+              <a href="${escapeHtml(activeDoc.url)}" target="_blank" rel="noopener" class="font-semibold text-brand hover:underline">Open fullscreen PDF</a>
+            </div>
+            <iframe src="${escapeHtml(activeDoc.url)}" title="Document Vault PDF Viewer" class="w-full h-[460px] sm:h-[620px] bg-slate-100 border-0"></iframe>
+          </div>
+        </div>`
+          : `
+        <div class="space-y-6">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div class="lg:col-span-5 space-y-2">
+              ${endpoints
+                .map(
+                  ([key, method, path, desc]) => `
+                <button type="button" data-run-api="${key}" ${state.apiConsoleBusy ? "disabled" : ""} class="btn-tactile w-full text-left p-3.5 rounded-xl border ${apiRes?.endpointKey === key ? "border-brand bg-brand-soft/60" : "border-hairline bg-white hover:border-brand"} space-y-1">
+                  <div class="flex items-center gap-2 font-mono text-xs">
+                    <span class="px-2 py-0.5 rounded font-semibold ${method === "POST" ? "bg-brand text-white" : "bg-ocean-navy text-white"}">${method}</span>
+                    <span class="font-semibold text-ocean-navy truncate">${escapeHtml(path)}</span>
+                  </div>
+                  <p class="text-xs text-slate-600">${escapeHtml(desc)}</p>
+                </button>`
+                )
+                .join("")}
+            </div>
+            <div class="lg:col-span-7 rounded-xl bg-ocean-deep text-white border border-slate-800 overflow-hidden">
+              <div class="px-4 py-3 border-b border-white/15 flex items-center justify-between text-xs font-mono">
+                <span>${state.apiConsoleBusy ? "Running request…" : apiRes ? `HTTP ${apiRes.status} · ${apiRes.ms} ms` : "Select an endpoint to execute live"}</span>
+                ${apiRes ? `<button type="button" id="api-copy-resp" class="min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded bg-white/10 hover:bg-white/20 text-white text-[11px]">Copy JSON</button>` : ""}
+              </div>
+              ${state.apiConsoleBusy ? `<div class="px-4 pt-3"><progress class="pipeline-progress" aria-label="Executing request"></progress></div>` : ""}
+              <pre class="code-scroll p-4 text-xs font-mono text-slate-100 overflow-auto max-h-[460px]">${escapeHtml(apiRes ? JSON.stringify(apiRes.json, null, 2) : "// Live HTTP response JSON appears here.")}</pre>
+            </div>
+          </div>
 
-      <!-- Security & Privacy Posture -->
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-        <div class="bg-white border border-ledger rounded-lg p-4 space-y-1.5">
-          <p class="font-mono font-semibold text-navy">ZERO-RETENTION &amp; SECRET HYGIENE</p>
-          <p class="text-slate-600 leading-relaxed">Gemini Interactions send <code class="font-mono text-navy">store=False</code>, structured INFO logs strip inline PDF bytes and redact API keys, and zero files touch disk.</p>
-        </div>
-        <div class="bg-white border border-ledger rounded-lg p-4 space-y-1.5">
-          <p class="font-mono font-semibold text-navy">BOUNDED UPLOADS &amp; 422 GUARD</p>
-          <p class="text-slate-600 leading-relaxed">Streams uploads in 1&nbsp;MB chunks enforcing max ${state.health.max_files_per_audit || 6}&nbsp;PDFs, ${state.health.max_pdf_size_mb || 10}&nbsp;MB/file, <code class="font-mono text-navy">%PDF-</code> signature, and HTTP&nbsp;422 Non-Trade PDF Guard.</p>
-        </div>
-        <div class="bg-white border border-ledger rounded-lg p-4 space-y-1.5">
-          <p class="font-mono font-semibold text-navy">429/503 RESILIENCE &amp; FALLBACK</p>
-          <p class="text-slate-600 leading-relaxed">Bounded exponential backoff retries transient 429/503 spikes and automatically falls back across <code class="font-mono text-navy">${escapeHtml([state.health.model, ...(state.health.fallback_models || [])].filter(Boolean).join(" → "))}</code>.</p>
-        </div>
-      </div>
+          <div class="card-surface overflow-hidden">
+            <div class="px-4 py-3 bg-mist border-b border-hairline flex flex-wrap items-center justify-between gap-2">
+              <div class="flex gap-1.5">
+                ${["curl", "powershell", "python"].map((lang) => `<button type="button" data-sdk-lang="${lang}" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg font-mono text-xs border ${state.apiSnippetLang === lang ? "bg-brand text-white border-brand" : "bg-white text-ocean-navy border-hairline"}">${lang}</button>`).join("")}
+              </div>
+              <button type="button" id="api-copy-snippet" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3.5 rounded-lg bg-ocean-navy text-white text-xs font-semibold">Copy Snippet</button>
+            </div>
+            <pre class="code-scroll p-4 bg-ocean-deep text-slate-100 font-mono text-xs overflow-auto">${escapeHtml(getSdkSnippet(state.apiSnippetLang))}</pre>
+          </div>
+        </div>`
+      }
     </div>`;
 }
 
@@ -2628,25 +2943,28 @@ function render() {
   if (!root) return;
   const globalErr =
     state.errorMsg && state.route !== "/workbench"
-      ? `<div class="max-w-7xl mx-auto px-4 sm:px-8 pt-4"><div role="alert" class="p-3.5 rounded-lg border border-red-300 bg-red-50 text-red-900 text-xs sm:text-sm flex items-center justify-between gap-3"><span>${escapeHtml(state.errorMsg)}</span><button type="button" id="global-err-dismiss" class="btn-tactile min-h-[36px] px-3 rounded border border-red-300 bg-white text-red-900 text-xs font-semibold">Dismiss</button></div></div>`
+      ? `<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4"><div role="alert" class="p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-900 text-xs sm:text-sm flex items-center justify-between gap-3"><span>${escapeHtml(state.errorMsg)}</span><button type="button" id="global-err-dismiss" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg border border-red-200 bg-white text-red-900 text-xs font-semibold">Dismiss</button></div></div>`
       : "";
-  if (state.route === "/workbench") root.innerHTML = viewWorkbench();
-  else if (state.route === "/trade-intel") root.innerHTML = globalErr + viewTradeIntel();
-  else if (state.route === "/documents") root.innerHTML = globalErr + viewDocuments();
-  else if (state.route === "/rules") root.innerHTML = globalErr + viewRules();
-  else if (state.route === "/api-console") root.innerHTML = globalErr + viewApiConsole();
+
+  if (state.route === "/tracker") root.innerHTML = globalErr + viewTracker();
+  else if (state.route === "/workbench") root.innerHTML = viewWorkbench();
+  else if (state.route === "/ports" || state.route === "/trade-intel") root.innerHTML = globalErr + viewPorts();
+  else if (state.route === "/savings") root.innerHTML = globalErr + viewSavings();
+  else if (isDeveloperRoute(state.route)) root.innerHTML = globalErr + viewDevelopers();
   else root.innerHTML = globalErr + viewOverview();
+
   bindDynamicHandlers(root);
+  syncChrome();
 }
 
-function downloadEml(text, filenamePrefix = "clearport-amendment") {
+function downloadEml(text, prefix = "clearport-amendment") {
   const lcNo = (state.report?.extracted_bundle?.letter_of_credit?.lc_number || "export-lc").replace(/[^A-Za-z0-9._-]/g, "_");
-  const eml = `Subject: ClearPort AI Notice - LC ${lcNo}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${text}`;
+  const eml = `Subject: ClearPort Notice - LC ${lcNo}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${text}`;
   const blob = new Blob([eml], { type: "message/rfc822" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `${filenamePrefix}-${lcNo}.eml`;
+  a.download = `${prefix}-${lcNo}.eml`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -2663,9 +2981,7 @@ async function copyBtnFeedback(btn, text) {
   } catch {
     btn.textContent = "Copy manually";
   }
-  setTimeout(() => {
-    btn.textContent = orig;
-  }, 1600);
+  setTimeout(() => { btn.textContent = orig; }, 1600);
 }
 
 function parseNonEmptyNumber(el, fallback) {
@@ -2739,6 +3055,10 @@ function bindDynamicHandlers(root) {
     });
   });
 
+  root.querySelectorAll("[data-set-role]").forEach((btn) => {
+    btn.addEventListener("click", () => setRole(btn.dataset.setRole));
+  });
+
   root.querySelectorAll("[data-quick-scenario]").forEach((btn) => {
     btn.addEventListener("click", () => loadSamplePacket(btn.dataset.quickScenario));
   });
@@ -2747,15 +3067,44 @@ function bindDynamicHandlers(root) {
     btn.addEventListener("click", downloadAuditPdfReport);
   });
 
+  root.querySelectorAll("[data-open-stage]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.trackerStage = Number(btn.dataset.openStage || 0);
+      setRoute("/tracker");
+    });
+  });
+
+  root.querySelectorAll("[data-tracker-stage]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.trackerStage = Number(btn.dataset.trackerStage || 0);
+      render();
+    });
+  });
+
+  const stageCta = root.querySelector("#tracker-stage-cta");
+  if (stageCta && state.report) {
+    stageCta.addEventListener("click", () => {
+      const eff = getEffectiveMetrics();
+      const c = deriveCorridor(state.report);
+      const stages = buildLifecycleStages(state.report, eff, c);
+      stages[Math.max(0, Math.min(stages.length - 1, state.trackerStage))]?.ctaAction();
+    });
+  }
+
+  root.querySelectorAll("[data-jump-wb-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.workbenchTab = btn.dataset.jumpWbTab;
+      setRoute("/workbench");
+    });
+  });
+
   const errDismiss = root.querySelector("#global-err-dismiss, #wb-err-dismiss");
   if (errDismiss) errDismiss.addEventListener("click", () => { state.errorMsg = null; render(); });
 
   const jumpIntel = root.querySelector("#wb-jump-intel");
   if (jumpIntel) {
     jumpIntel.addEventListener("click", () => {
-      syncTradeIntelFromActiveReport({ silent: true });
-      state.intelTab = "route";
-      setRoute("/trade-intel");
+      setRoute("/ports");
     });
   }
 
@@ -2784,19 +3133,17 @@ function bindDynamicHandlers(root) {
         "IND-001": "#ra-inv-hs",
         "IND-002": "#ra-rodtep",
       };
-      const target = root.querySelector(focusMap[id] || "#ra-bl-date");
-      if (target) target.focus();
+      root.querySelector(focusMap[id] || "#ra-bl-date")?.focus();
     });
   });
 
-  // Closed-loop Fix & Re-Audit controls
   const raAuto = root.querySelector("#ra-autofill-clean");
   if (raAuto) {
     raAuto.addEventListener("click", () => {
       readReauditInputs(root);
       applyCompliantValuesToDraft(state.reauditDraft);
       render();
-      showToast("Populated compliant values from active LC & Packing List. Click Re-Verify Bundle Now.", "info");
+      showToast("Populated compliant values. Click Re-Verify Shipment to confirm.", "info");
     });
   }
   const raSubmit = root.querySelector("#ra-submit");
@@ -2808,10 +3155,7 @@ function bindDynamicHandlers(root) {
   }
 
   root.querySelectorAll("[data-wb-pdf]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.activePdfFile = btn.dataset.wbPdf;
-      render();
-    });
+    btn.addEventListener("click", () => { state.activePdfFile = btn.dataset.wbPdf; render(); });
   });
 
   root.querySelectorAll("[data-open-doc-pdf]").forEach((btn) => {
@@ -2820,24 +3164,14 @@ function bindDynamicHandlers(root) {
       const src = (btn.dataset.openDocPdf || "").toLowerCase();
       if (docs.length && !docs[0].isSample) {
         const matched = docs.find((doc) => {
-          const name = doc.key.toLowerCase();
-          return (
-            (src.includes("invoice") && name.includes("inv")) ||
-            (src.includes("packing") && (name.includes("pack") || name.includes("pl"))) ||
-            (src.includes("lading") && (name.includes("lading") || name.includes("bl"))) ||
-            (src.includes("credit") && name.includes("lc"))
-          );
+          const n = doc.key.toLowerCase();
+          return (src.includes("invoice") && n.includes("inv")) || (src.includes("packing") && (n.includes("pack") || n.includes("pl"))) || (src.includes("lading") && (n.includes("lading") || n.includes("bl"))) || (src.includes("credit") && n.includes("lc"));
         });
         state.activePdfFile = (matched || docs[0]).key;
-      } else if (src.includes("invoice")) {
-        state.activePdfFile = "02_Commercial_Invoice.pdf";
-      } else if (src.includes("packing")) {
-        state.activePdfFile = "03_Packing_List.pdf";
-      } else if (src.includes("lading")) {
-        state.activePdfFile = "04_Bill_of_Lading.pdf";
-      } else {
-        state.activePdfFile = "01_Letter_of_Credit.pdf";
-      }
+      } else if (src.includes("invoice")) state.activePdfFile = "02_Commercial_Invoice.pdf";
+      else if (src.includes("packing")) state.activePdfFile = "03_Packing_List.pdf";
+      else if (src.includes("lading")) state.activePdfFile = "04_Bill_of_Lading.pdf";
+      else state.activePdfFile = "01_Letter_of_Credit.pdf";
       state.workbenchTab = "pdf";
       render();
     });
@@ -2855,54 +3189,32 @@ function bindDynamicHandlers(root) {
   });
 
   const simAll = root.querySelector("#wb-sim-all");
-  if (simAll) {
-    simAll.addEventListener("click", () => {
-      for (const d of state.report?.discrepancies || []) state.simulatedResolvedIds.add(d.id);
-      syncChrome();
-      render();
-    });
-  }
+  if (simAll) simAll.addEventListener("click", () => { for (const d of state.report?.discrepancies || []) state.simulatedResolvedIds.add(d.id); syncChrome(); render(); });
   const simReset = root.querySelector("#wb-sim-reset");
-  if (simReset) {
-    simReset.addEventListener("click", () => {
-      state.simulatedResolvedIds.clear();
-      syncChrome();
-      render();
-    });
-  }
+  if (simReset) simReset.addEventListener("click", () => { state.simulatedResolvedIds.clear(); syncChrome(); render(); });
 
   root.querySelectorAll("[data-restore-run]").forEach((btn) => {
     btn.addEventListener("click", () => restoreRunSnapshot(btn.dataset.restoreRun));
   });
 
   const emlBtn = root.querySelector("#wb-download-eml");
-  if (emlBtn) {
-    emlBtn.addEventListener("click", () => {
-      const eff = getEffectiveMetrics();
-      if (eff) downloadEml(eff.emailDraft);
-    });
-  }
+  if (emlBtn) emlBtn.addEventListener("click", () => { const eff = getEffectiveMetrics(); if (eff) downloadEml(eff.emailDraft); });
 
   root.querySelectorAll("[data-copy-text]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const eff = getEffectiveMetrics();
       if (!eff) return;
-      const payload =
-        btn.dataset.copyText === "email"
-          ? eff.emailDraft
-          : JSON.stringify(state.report.extracted_bundle, null, 2);
-      copyBtnFeedback(btn, payload);
+      copyBtnFeedback(btn, btn.dataset.copyText === "email" ? eff.emailDraft : JSON.stringify(state.report.extracted_bundle, null, 2));
     });
   });
 
-  // Upload handlers inside Workbench
+  // PDF Upload
   const fileInput = root.querySelector("#wb-file-input");
   const dropzone = root.querySelector("#wb-dropzone");
   const maxFiles = state.health.max_files_per_audit || 6;
   const maxBytes = (state.health.max_pdf_size_mb || 10) * 1024 * 1024;
   const addIncoming = (files) => {
-    const incoming = Array.from(files || []);
-    const pdfs = incoming.filter((f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"));
+    const pdfs = Array.from(files || []).filter((f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"));
     if (!pdfs.length) {
       const msg = "Only PDF documents (.pdf) are supported.";
       state.errorMsg = msg;
@@ -2912,127 +3224,84 @@ function bindDynamicHandlers(root) {
     }
     const oversized = pdfs.find((f) => f.size > maxBytes);
     if (oversized) {
-      const msg = `File '${oversized.name}' exceeds the ${state.health.max_pdf_size_mb || 10} MB per-file limit.`;
+      const msg = `File '${oversized.name}' exceeds the ${state.health.max_pdf_size_mb || 10} MB limit.`;
       state.errorMsg = msg;
       showToast(msg, "warn");
       render();
       return;
     }
     const combined = [...state.selectedFiles, ...pdfs];
-    if (combined.length > maxFiles) {
-      showToast(`Maximum ${maxFiles} PDFs per audit; extra files were skipped.`, "warn");
-    }
+    if (combined.length > maxFiles) showToast(`Maximum ${maxFiles} PDFs per audit; extra files were skipped.`, "warn");
     state.selectedFiles = combined.slice(0, maxFiles);
     state.errorMsg = null;
     render();
   };
   if (fileInput) fileInput.addEventListener("change", (e) => addIncoming(e.target.files));
   if (dropzone) {
-    ["dragenter", "dragover"].forEach((ev) =>
-      dropzone.addEventListener(ev, (e) => {
-        e.preventDefault();
-        dropzone.classList.add("is-dragover");
-      })
-    );
-    ["dragleave", "drop"].forEach((ev) =>
-      dropzone.addEventListener(ev, (e) => {
-        e.preventDefault();
-        dropzone.classList.remove("is-dragover");
-      })
-    );
+    ["dragenter", "dragover"].forEach((ev) => dropzone.addEventListener(ev, (e) => { e.preventDefault(); dropzone.classList.add("is-dragover"); }));
+    ["dragleave", "drop"].forEach((ev) => dropzone.addEventListener(ev, (e) => { e.preventDefault(); dropzone.classList.remove("is-dragover"); }));
     dropzone.addEventListener("drop", (e) => addIncoming(e.dataTransfer?.files));
   }
   root.querySelectorAll("[data-rm-file]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.selectedFiles.splice(Number(btn.dataset.rmFile), 1);
-      render();
-    });
+    btn.addEventListener("click", () => { state.selectedFiles.splice(Number(btn.dataset.rmFile), 1); render(); });
   });
-  const runUpload = root.querySelector("#wb-run-upload");
-  if (runUpload) runUpload.addEventListener("click", runUploadedAudit);
-  const runLiveSample = root.querySelector("#wb-run-live-sample");
-  if (runLiveSample) runLiveSample.addEventListener("click", () => loadSamplePacket("trapped", { liveGemini: true }));
+  root.querySelector("#wb-run-upload")?.addEventListener("click", runUploadedAudit);
+  root.querySelector("#wb-run-live-sample")?.addEventListener("click", () => loadSamplePacket("trapped", { liveGemini: true }));
 
-  // Trade Intelligence handlers
-  root.querySelectorAll("[data-intel-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (state.intelTab === "route") readRouteIntelInputs(root);
-      else readAdvisoryInputs(root);
-      state.intelTab = btn.dataset.intelTab;
-      render();
-    });
-  });
-  const syncActiveBtn = root.querySelector("#ti-sync-active");
-  if (syncActiveBtn) syncActiveBtn.addEventListener("click", () => syncTradeIntelFromActiveReport({ silent: false }));
-
-  // Instant live demurrage recalculation on input/slider moves (no re-render jitter!)
-  const liveDemInputs = ["#ti-delay-days", "#ti-val-inr", "#ti-dem-rate", "#ti-det-rate"];
-  liveDemInputs.forEach((sel) => {
-    const inp = root.querySelector(sel);
-    if (!inp) return;
-    inp.addEventListener("input", () => {
+  // Ports & Routes + Cost & Insurance handlers
+  root.querySelector("#ti-sync-active")?.addEventListener("click", () => syncTradeIntelFromActiveReport({ silent: false }));
+  ["#ti-delay-days", "#ti-val-inr", "#ti-dem-rate", "#ti-det-rate"].forEach((sel) => {
+    root.querySelector(sel)?.addEventListener("input", () => {
       readRouteIntelInputs(root);
       const calc = computeClientDemurrage(state.routeIntelForm);
-      const dLbl = root.querySelector("#ti-delay-val");
-      if (dLbl) dLbl.textContent = `${state.routeIntelForm.delay_days}d`;
-      const demDaysLbl = root.querySelector("#ti-dem-days-lbl");
-      if (demDaysLbl) demDaysLbl.textContent = `${state.routeIntelForm.delay_days}d`;
-      const detDaysLbl = root.querySelector("#ti-det-days-lbl");
-      if (detDaysLbl) detDaysLbl.textContent = `${state.routeIntelForm.delay_days}d`;
-      const demEl = root.querySelector("#ti-calc-dem");
-      if (demEl) demEl.textContent = fmtInr(calc.demurrageInr);
-      const detEl = root.querySelector("#ti-calc-det");
-      if (detEl) detEl.textContent = fmtInr(calc.detentionInr);
-      const penEl = root.querySelector("#ti-calc-pen");
-      if (penEl) penEl.textContent = fmtInr(calc.penaltyInr);
-      const totEl = root.querySelector("#ti-calc-total");
-      if (totEl) totEl.textContent = `${fmtInr(calc.totalInr)} (~${fmtMoney(calc.totalUsd, "USD")})`;
+      const dStr = `${state.routeIntelForm.delay_days}d`;
+      const d1 = root.querySelector("#ti-delay-val"); if (d1) d1.textContent = dStr;
+      const d2 = root.querySelector("#ti-dem-days-lbl"); if (d2) d2.textContent = dStr;
+      const d3 = root.querySelector("#ti-det-days-lbl"); if (d3) d3.textContent = dStr;
+      const e1 = root.querySelector("#ti-calc-dem"); if (e1) e1.textContent = fmtInrExact(calc.demurrageInr);
+      const e2 = root.querySelector("#ti-calc-det"); if (e2) e2.textContent = fmtInrExact(calc.detentionInr);
+      const e3 = root.querySelector("#ti-calc-pen"); if (e3) e3.textContent = fmtInrExact(calc.penaltyInr);
+      const e4 = root.querySelector("#ti-calc-total"); if (e4) e4.textContent = `${fmtInrExact(calc.totalInr)} (~${fmtMoneyWhole(calc.totalUsd, "USD")})`;
     });
   });
-
-  const runRouteBtn = root.querySelector("#ti-run-route");
-  if (runRouteBtn) {
-    runRouteBtn.addEventListener("click", () => {
-      readRouteIntelInputs(root);
-      runRouteIntelligence();
-    });
-  }
-  const runAdvBtn = root.querySelector("#ti-run-advisory");
-  if (runAdvBtn) {
-    runAdvBtn.addEventListener("click", () => {
-      readAdvisoryInputs(root);
-      runTradeAdvisory();
-    });
-  }
+  root.querySelector("#ti-run-route")?.addEventListener("click", () => { readRouteIntelInputs(root); runRouteIntelligence(); });
+  root.querySelector("#ti-run-advisory")?.addEventListener("click", () => { readAdvisoryInputs(root); runTradeAdvisory(); });
   const copyDelayBtn = root.querySelector("#ti-copy-delay-email");
-  if (copyDelayBtn && state.routeIntelResult) {
-    copyDelayBtn.addEventListener("click", () => copyBtnFeedback(copyDelayBtn, state.routeIntelResult.delay_notice_email));
-  }
+  if (copyDelayBtn && state.routeIntelResult) copyDelayBtn.addEventListener("click", () => copyBtnFeedback(copyDelayBtn, state.routeIntelResult.delay_notice_email));
   const emlDelayBtn = root.querySelector("#ti-eml-delay-email");
-  if (emlDelayBtn && state.routeIntelResult) {
-    emlDelayBtn.addEventListener("click", () => downloadEml(state.routeIntelResult.delay_notice_email, "clearport-delay-notice"));
-  }
+  if (emlDelayBtn && state.routeIntelResult) emlDelayBtn.addEventListener("click", () => downloadEml(state.routeIntelResult.delay_notice_email, "clearport-delay-notice"));
 
-  // Document vault PDF selector
+  root.querySelectorAll("[data-pick-incoterm]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      readAdvisoryInputs(root);
+      state.advisoryForm.incoterm = btn.dataset.pickIncoterm;
+      render();
+    });
+  });
+  root.querySelector("#adv-incoterm")?.addEventListener("change", () => {
+    readAdvisoryInputs(root);
+    render();
+  });
+  root.querySelector("#adv-val-usd")?.addEventListener("input", (e) => {
+    const val = parseNonEmptyNumber(e.target, state.advisoryForm.shipment_value_usd);
+    state.advisoryForm.shipment_value_usd = val;
+    const coverEl = root.querySelector("#adv-min-cover");
+    if (coverEl) coverEl.textContent = fmtMoney(val * 1.1, "USD");
+  });
+
+  // Developers Hub handlers
+  root.querySelectorAll("[data-dev-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.devTab;
+      state.devTab = tab;
+      setRoute(tab === "documents" ? "/documents" : tab === "api" ? "/api-console" : "/rules");
+    });
+  });
   root.querySelectorAll("[data-vault-pdf]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.vaultPdfFile = btn.dataset.vaultPdf;
-      render();
-    });
+    btn.addEventListener("click", () => { state.vaultPdfFile = btn.dataset.vaultPdf; render(); });
   });
-
-  // Rule Engine filters & Sandbox
   root.querySelectorAll("[data-rf-status]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.ruleFilterStatus = btn.dataset.rfStatus;
-      render();
-    });
-  });
-  root.querySelectorAll("[data-rf-cat]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.ruleFilterCategory = btn.dataset.rfCat;
-      render();
-    });
+    btn.addEventListener("click", () => { state.ruleFilterStatus = btn.dataset.rfStatus; render(); });
   });
   const readSandboxInputs = () => {
     const d = state.sandboxDraft;
@@ -3045,43 +3314,28 @@ function bindDynamicHandlers(root) {
     d.rodtep_present = Boolean(root.querySelector("#sb-rodtep")?.checked);
     d.bl_clean = Boolean(root.querySelector("#sb-clean")?.checked);
   };
-  const sbRun = root.querySelector("#sb-run");
-  if (sbRun) sbRun.addEventListener("click", () => { readSandboxInputs(); runSandboxVerify(); });
-  const sbEdge = root.querySelector("#sb-preset-edge");
-  if (sbEdge) {
-    sbEdge.addEventListener("click", () => {
-      readSandboxInputs();
-      applyCompliantValuesToDraft(state.sandboxDraft);
-      state.sandboxDraft.invoice_amount = computeOverdrawEdgeAmount(state.sandboxDraft);
-      runSandboxVerify();
-    });
-  }
-  const sbClean = root.querySelector("#sb-preset-clean");
-  if (sbClean) {
-    sbClean.addEventListener("click", () => {
-      readSandboxInputs();
-      applyCompliantValuesToDraft(state.sandboxDraft);
-      runSandboxVerify();
-    });
-  }
-  const sbApplyWb = root.querySelector("#sb-apply-wb");
-  if (sbApplyWb) {
-    sbApplyWb.addEventListener("click", () => {
-      readSandboxInputs();
-      setRoute("/workbench", { skipRender: true });
-      runClosedLoopReaudit(state.sandboxDraft, { switchToRedlines: true });
-    });
-  }
-
-  // API console handlers
+  root.querySelector("#sb-run")?.addEventListener("click", () => { readSandboxInputs(); runSandboxVerify(); });
+  root.querySelector("#sb-preset-edge")?.addEventListener("click", () => {
+    readSandboxInputs();
+    applyCompliantValuesToDraft(state.sandboxDraft);
+    state.sandboxDraft.invoice_amount = computeOverdrawEdgeAmount(state.sandboxDraft);
+    runSandboxVerify();
+  });
+  root.querySelector("#sb-preset-clean")?.addEventListener("click", () => {
+    readSandboxInputs();
+    applyCompliantValuesToDraft(state.sandboxDraft);
+    runSandboxVerify();
+  });
+  root.querySelector("#sb-apply-wb")?.addEventListener("click", () => {
+    readSandboxInputs();
+    setRoute("/workbench", { skipRender: true });
+    runClosedLoopReaudit(state.sandboxDraft, { switchToRedlines: true });
+  });
   root.querySelectorAll("[data-run-api]").forEach((btn) => {
     btn.addEventListener("click", () => runApiConsoleCall(btn.dataset.runApi));
   });
   root.querySelectorAll("[data-sdk-lang]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.apiSnippetLang = btn.dataset.sdkLang;
-      render();
-    });
+    btn.addEventListener("click", () => { state.apiSnippetLang = btn.dataset.sdkLang; render(); });
   });
   const copyResp = root.querySelector("#api-copy-resp");
   if (copyResp) copyResp.addEventListener("click", () => copyBtnFeedback(copyResp, JSON.stringify(state.apiConsoleResult?.json || {}, null, 2)));
@@ -3090,24 +3344,24 @@ function bindDynamicHandlers(root) {
 }
 
 // ---------------------------------------------------------------------------
-// Global Command Palette (Native <dialog>, Ctrl+K / Cmd+K)
+// Global Command Palette (Ctrl+K / Cmd+K)
 // ---------------------------------------------------------------------------
 
 const COMMANDS = [
-  { group: "Navigate", label: "Port Overview", hint: "/", run: () => setRoute("/") },
-  { group: "Navigate", label: "Pre-Audit Workbench", hint: "/workbench", run: () => setRoute("/workbench") },
-  { group: "Navigate", label: "Trade Intelligence (Route, Insurance, HS)", hint: "/trade-intel", run: () => setRoute("/trade-intel") },
-  { group: "Navigate", label: "Document Vault & SHA-256", hint: "/documents", run: () => setRoute("/documents") },
-  { group: "Navigate", label: "Rule Engine & Boundary Sandbox", hint: "/rules", run: () => setRoute("/rules") },
-  { group: "Navigate", label: "API Console & Security Posture", hint: "/api-console", run: () => setRoute("/api-console") },
-  { group: "Actions", label: "Open Inline Fix & Re-Audit Editor", hint: "POST /api/reaudit", run: () => { state.workbenchTab = "reaudit"; setRoute("/workbench"); } },
-  { group: "Actions", label: "Download Executive Compliance PDF Report", hint: "ReportLab", run: () => downloadAuditPdfReport() },
-  { group: "Actions", label: "Load Pune 4-Trap Sample Packet", hint: "4 PDFs", run: () => loadSamplePacket("trapped", { navigateTo: "/workbench" }) },
-  { group: "Actions", label: "Load Clean Compliant Packet (0 Traps)", hint: "CLEAR", run: () => loadSamplePacket("clean", { navigateTo: "/workbench" }) },
-  { group: "Actions", label: "Run Live Gemini 4 Extraction on 4 Pune PDFs", hint: "LIVE", run: () => loadSamplePacket("trapped", { liveGemini: true, navigateTo: "/workbench" }) },
-  { group: "Actions", label: "Download Bank/CHA Amendment (.eml)", hint: "Draft", run: () => { const eff = getEffectiveMetrics(); if (eff) downloadEml(eff.emailDraft); } },
-  { group: "Actions", label: "Print Page View (A4)", hint: "Print", run: () => window.print() },
-  { group: "API", label: "Run Live GET /health", hint: "Console", run: () => { setRoute("/api-console"); runApiConsoleCall("health"); } },
+  { group: "Navigate", label: "Overview", hint: "/", run: () => setRoute("/") },
+  { group: "Navigate", label: "Track Shipment (6-Stage Lifecycle)", hint: "/tracker", run: () => setRoute("/tracker") },
+  { group: "Navigate", label: "Document Audit & Inline Fixes", hint: "/workbench", run: () => setRoute("/workbench") },
+  { group: "Navigate", label: "Ports, Routes & Demurrage", hint: "/ports", run: () => setRoute("/ports") },
+  { group: "Navigate", label: "Cost, Marine Insurance & Incoterms", hint: "/savings", run: () => setRoute("/savings") },
+  { group: "Role", label: "Switch to Exporter (Seller) View", hint: "Seller", run: () => setRole("seller") },
+  { group: "Role", label: "Switch to Importer (Buyer) View", hint: "Buyer", run: () => setRole("buyer") },
+  { group: "Actions", label: "Download Bank-Ready PDF Report", hint: "PDF", run: () => downloadAuditPdfReport() },
+  { group: "Actions", label: "Fix Discrepancies Inline", hint: "Re-Verify", run: () => { state.workbenchTab = "reaudit"; setRoute("/workbench"); } },
+  { group: "Actions", label: "Load Sample Shipment (4 Issues)", hint: "Sample", run: () => loadSamplePacket("trapped", { navigateTo: "/workbench" }) },
+  { group: "Actions", label: "Load Compliant Shipment (Clear)", hint: "Clear", run: () => loadSamplePacket("clean", { navigateTo: "/workbench" }) },
+  { group: "Developers", label: "20-Rule Deterministic Sandbox", hint: "/rules", run: () => setRoute("/rules") },
+  { group: "Developers", label: "Document Vault & SHA-256", hint: "/documents", run: () => setRoute("/documents") },
+  { group: "Developers", label: "Live REST API Console", hint: "/api-console", run: () => setRoute("/api-console") },
 ];
 
 function openCommandPalette() {
@@ -3130,13 +3384,13 @@ function renderCmdList(query) {
       .map(
         (c, idx) => `
       <li>
-        <button type="button" data-cmd-idx="${idx}" class="w-full min-h-[42px] px-3 py-2 rounded-md text-left hover:bg-navy-soft flex items-center justify-between gap-2 text-sm text-navy">
-          <span><span class="font-mono text-[10px] uppercase text-slate-600 mr-2">${escapeHtml(c.group)}</span>${escapeHtml(c.label)}</span>
-          <span class="font-mono text-[11px] text-slate-600">${escapeHtml(c.hint)}</span>
+        <button type="button" data-cmd-idx="${idx}" class="w-full min-h-[44px] px-3 py-2 rounded-lg text-left hover:bg-brand-soft flex items-center justify-between gap-2 text-sm text-ocean-navy">
+          <span><span class="text-xs text-slate-500 mr-2">${escapeHtml(c.group)}</span>${escapeHtml(c.label)}</span>
+          <span class="font-mono text-xs text-slate-500">${escapeHtml(c.hint)}</span>
         </button>
       </li>`
       )
-      .join("") || `<li class="p-4 text-xs text-slate-600 text-center">No matching commands.</li>`;
+      .join("") || `<li class="p-4 text-xs text-slate-500 text-center">No matching commands.</li>`;
 
   list.querySelectorAll("[data-cmd-idx]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3173,25 +3427,22 @@ document.addEventListener("DOMContentLoaded", () => {
       setRoute(el.getAttribute("data-nav"));
     });
   });
-  document.querySelectorAll("[data-quick-scenario]").forEach((btn) => {
+  document.querySelectorAll("[data-set-role]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const mobileDialog = document.getElementById("mobile-nav-dialog");
       if (mobileDialog && mobileDialog.open) mobileDialog.close();
-      loadSamplePacket(btn.dataset.quickScenario);
+      setRole(btn.dataset.setRole);
     });
   });
+  document.querySelectorAll("[data-download-pdf]").forEach((btn) => btn.addEventListener("click", downloadAuditPdfReport));
   document.querySelectorAll("[data-open-cmd]").forEach((btn) => btn.addEventListener("click", openCommandPalette));
-  document.getElementById("topbar-pdf-btn")?.addEventListener("click", downloadAuditPdfReport);
 
   const cmdInput = document.getElementById("cmd-input");
   cmdInput?.addEventListener("input", (e) => renderCmdList(e.target.value));
   cmdInput?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       const first = document.querySelector("#cmd-list [data-cmd-idx]");
-      if (first) {
-        e.preventDefault();
-        first.click();
-      }
+      if (first) { e.preventDefault(); first.click(); }
     }
   });
   if (!("commandForElement" in HTMLButtonElement.prototype)) {
@@ -3208,6 +3459,9 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   window.addEventListener("popstate", () => {
     state.route = normalizeRoute(window.location.pathname);
+    if (state.route === "/rules") state.devTab = "rules";
+    else if (state.route === "/documents") state.devTab = "documents";
+    else if (state.route === "/api-console") state.devTab = "api";
     syncChrome();
     render();
   });

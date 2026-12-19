@@ -3,21 +3,21 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#06111F" />
+  <meta name="theme-color" content="#0A2540" />
   <meta
     name="description"
-    content="ClearPort AI — Zero-integration Export Letter of Credit (UCP 600 / ISBP 821) and Indian Customs (ICEGATE / RoDTEP) pre-audit operating system powered by Gemini 4 and deterministic Python."
+    content="ClearPort — End-to-end global maritime trade, shipment tracking, Letter of Credit & customs document verification, live port routing, and cost-savings platform for exporters and importers."
   />
-  <title>ClearPort AI — Maritime LC &amp; Indian Customs Operating System</title>
+  <title>ClearPort — Global Maritime Trade, Tracking &amp; Document Compliance</title>
   <link
     rel="icon"
     type="image/svg+xml"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230F294A'/%3E%3Cpath d='M16 5v18M10 10h12M8 18c0 5 3.6 8 8 8s8-3 8-8' fill='none' stroke='%23C46D1B' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230066E5'/%3E%3Ccircle cx='16' cy='8' r='2.2' fill='none' stroke='%23FFFFFF' stroke-width='2.2'/%3E%3Cpath d='M16 10.5v13M9.5 16H7a9 9 0 0018 0h-2.5M12.5 18.5L16 15l3.5 3.5' fill='none' stroke='%23FFFFFF' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
   />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@1,9..144,500;1,9..144,600&family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
     rel="stylesheet"
   />
   <script src="https://cdn.tailwindcss.com"></script>
@@ -27,15 +27,22 @@
       theme: {
         extend: {
           colors: {
-            harbor: { DEFAULT: "#06111F", elevated: "#0C2038" },
-            navy: { DEFAULT: "#0F294A", hover: "#183A66", soft: "#E9EFF6" },
-            brass: { DEFAULT: "#C46D1B", text: "#9A4D08", hover: "#844106", soft: "#FEF5E7" },
-            paper: "#F5F3EC",
-            ledger: "#D5DDE7",
+            ocean: {
+              deep: "#061529",
+              navy: "#0A2540",
+              slate: "#16365C",
+            },
+            brand: {
+              DEFAULT: "#0066E5",
+              hover: "#004FB5",
+              soft: "#EBF3FF",
+              border: "#BFDBFE",
+            },
+            mist: "#F6F9FC",
+            hairline: "#E2E8F0",
           },
           fontFamily: {
             display: ['"Plus Jakarta Sans"', "system-ui", "sans-serif"],
-            serifaccent: ['"Fraunces"', "Georgia", "serif"],
             sans: ['"IBM Plex Sans"', "system-ui", "sans-serif"],
             mono: ['"JetBrains Mono"', "ui-monospace", "monospace"],
           },
@@ -45,219 +52,147 @@
   </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
-<body class="text-slate-900">
-  <div class="app-shell">
-    <!-- Persistent Desktop Left Command Rail (Hidden on <1024px) -->
-    <aside class="nav-rail hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen px-3 py-4 justify-between">
-      <div class="space-y-6">
-        <!-- Brand Mark -->
-        <a href="/" data-nav="/" class="flex items-center gap-2.5 px-2 py-1 rounded-md focus-visible:outline-brass">
-          <div class="w-9 h-9 rounded-md bg-brass flex items-center justify-center shrink-0 border border-amber-300/30" aria-hidden="true">
-            <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v15m0-12h6m-12 0h6m-5 9a5 5 0 0010 0" />
-              <circle cx="12" cy="4.5" r="1.5" fill="currentColor" stroke="none" />
+<body class="bg-mist text-slate-900 antialiased flex flex-col min-h-screen">
+  <!-- Single-Tier 64px Enterprise Top Navigation Bar (Stripe / Flexport Clarity) -->
+  <header class="top-chrome sticky top-0 z-40 h-16 bg-white/95 backdrop-blur-sm border-b border-hairline">
+    <div class="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+      <!-- Brand Mark -->
+      <div class="flex items-center gap-3 shrink-0">
+        <button
+          id="mobile-menu-btn"
+          type="button"
+          command="show-modal"
+          commandfor="mobile-nav-dialog"
+          aria-label="Open navigation menu"
+          class="lg:hidden btn-tactile min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-hairline text-ocean-navy hover:bg-mist"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M4 12h16M4 17h16" />
+          </svg>
+        </button>
+
+        <a href="/" data-nav="/" class="flex items-center gap-2.5 rounded-lg py-1">
+          <div class="w-8 h-8 rounded-lg bg-brand flex items-center justify-center text-white shrink-0" aria-hidden="true">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24">
+              <circle cx="12" cy="5" r="2"></circle>
+              <line x1="12" x2="12" y1="7" y2="21"></line>
+              <path d="M5 12H2a10 10 0 0 0 20 0h-3"></path>
+              <path d="M8.5 14.5L12 11l3.5 3.5"></path>
             </svg>
           </div>
-          <div class="min-w-0">
-            <span class="block font-display font-extrabold text-base text-white leading-tight tracking-tight" translate="no">ClearPort AI</span>
-            <span class="block font-mono text-[10px] uppercase tracking-wider text-amber-300">Maritime Compliance OS</span>
-          </div>
+          <span class="font-display font-bold text-lg text-ocean-navy tracking-tight" translate="no">ClearPort</span>
         </a>
-
-        <!-- Primary Navigation -->
-        <nav aria-label="Primary application navigation" class="space-y-1">
-          <p class="px-2.5 pb-1 font-mono text-[10px] uppercase tracking-wider text-slate-400">Workspace</p>
-          <a href="/" data-nav="/" class="rail-link">
-            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z" />
-            </svg>
-            <span>Port Overview</span>
-          </a>
-          <a href="/workbench" data-nav="/workbench" class="rail-link">
-            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <span class="flex-1">Pre-Audit Workbench</span>
-            <span id="rail-badge-issues" class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/15 text-white tabular-nums">—</span>
-          </a>
-          <a href="/trade-intel" data-nav="/trade-intel" class="rail-link">
-            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" />
-              <path stroke-linecap="round" stroke-linejoin="round" d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 000 18M12 3a14.5 14.5 0 010 18" />
-            </svg>
-            <span class="flex-1 whitespace-nowrap">Trade Intelligence</span>
-            <span class="font-mono text-[9px] px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 font-semibold">LIVE</span>
-          </a>
-          <a href="/documents" data-nav="/documents" class="rail-link">
-            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M7 3h7l5 5v13a1 1 0 01-1 1H7a1 1 0 01-1-1V4a1 1 0 011-1z" />
-              <path stroke-linecap="round" stroke-linejoin="round" d="M14 3v5h5M9 13h6M9 17h4" />
-            </svg>
-            <span>Document Vault</span>
-          </a>
-
-          <p class="px-2.5 pt-4 pb-1 font-mono text-[10px] uppercase tracking-wider text-slate-400">Verification &amp; API</p>
-          <a href="/rules" data-nav="/rules" class="rail-link">
-            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h10M4 18h7m9-4l-2 2 2 2m-4-4l2 2-2 2" />
-            </svg>
-            <span class="flex-1 whitespace-nowrap">Rule Engine</span>
-            <span id="rail-badge-rules" class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-slate-200 tabular-nums">20</span>
-          </a>
-          <a href="/api-console" data-nav="/api-console" class="rail-link">
-            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M8 9l3 3-3 3m5 0h3M4 6a2 2 0 012-2h12a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6z" />
-            </svg>
-            <span>API &amp; Architecture</span>
-          </a>
-        </nav>
-
-        <!-- Active Packet Context Card -->
-        <div class="rounded-md bg-white/5 border border-white/10 p-3 space-y-2 text-[11px] font-mono">
-          <div class="flex items-center justify-between text-slate-400">
-            <span>ACTIVE PACKET</span>
-            <span id="rail-status-pill" class="px-1.5 py-0.5 rounded bg-white/15 text-slate-200 font-semibold">SYNC</span>
-          </div>
-          <p id="rail-packet-name" class="text-white font-semibold truncate">Loading packet…</p>
-          <p id="rail-packet-meta" class="text-slate-300 text-[10px] truncate">Fetching manifest…</p>
-          <div class="grid grid-cols-2 gap-1.5 pt-1">
-            <button type="button" data-quick-scenario="trapped" class="btn-tactile min-h-[34px] rounded bg-white/10 hover:bg-white/20 text-white text-[10px] font-semibold">
-              4-Trap Set
-            </button>
-            <button type="button" data-quick-scenario="clean" class="btn-tactile min-h-[34px] rounded bg-white/5 hover:bg-white/15 text-slate-200 border border-white/10 text-[10px] font-semibold">
-              Clean Set
-            </button>
-          </div>
-        </div>
       </div>
 
-      <!-- Bottom Engine & Shortcut Footer -->
-      <div class="space-y-2.5 pt-4 border-t border-white/10 text-[11px] font-mono">
-        <div class="flex items-center gap-2 px-1 text-slate-300">
-          <span id="rail-health-dot" class="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>
-          <span id="rail-health-text" class="truncate">Checking engine…</span>
+      <!-- Center Navigation Links (5 Plain-English Customer Destinations) -->
+      <nav aria-label="Primary Navigation" class="hidden lg:flex items-center gap-1 h-full">
+        <a href="/" data-nav="/" class="top-nav-link">Overview</a>
+        <a href="/tracker" data-nav="/tracker" class="top-nav-link">Track Shipment</a>
+        <a href="/workbench" data-nav="/workbench" class="top-nav-link">
+          <span>Document Audit</span>
+          <span id="nav-audit-badge" class="ml-1.5 px-1.5 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums bg-red-100 text-red-700 hidden">0</span>
+        </a>
+        <a href="/ports" data-nav="/ports" class="top-nav-link">Ports &amp; Routes</a>
+        <a href="/savings" data-nav="/savings" class="top-nav-link">Cost &amp; Insurance</a>
+      </nav>
+
+      <!-- Right Controls: Seller / Buyer Role Switch + Primary Action -->
+      <div class="flex items-center gap-2.5 shrink-0">
+        <div role="group" aria-label="Trade role switcher" class="hidden sm:inline-flex items-center bg-mist p-1 rounded-lg border border-hairline">
+          <button type="button" data-set-role="seller" class="role-pill btn-tactile px-3 py-1.5 rounded-md text-xs font-medium min-h-[32px]">
+            Seller
+          </button>
+          <button type="button" data-set-role="buyer" class="role-pill btn-tactile px-3 py-1.5 rounded-md text-xs font-medium min-h-[32px]">
+            Buyer
+          </button>
         </div>
+
         <button
           type="button"
           data-open-cmd
-          class="btn-tactile w-full min-h-[40px] px-2.5 py-1.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 flex items-center justify-between text-xs"
+          aria-label="Open quick search (Ctrl K)"
+          title="Quick search (Ctrl K)"
+          class="hidden xl:inline-flex btn-tactile min-w-[38px] min-h-[38px] items-center justify-center rounded-lg border border-hairline bg-white hover:bg-mist text-slate-600"
         >
-          <span>Command Palette</span>
-          <kbd class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-harbor border border-white/20">Ctrl&nbsp;K</kbd>
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M20 20l-3.5-3.5" />
+          </svg>
         </button>
+
         <a
-          href="/docs"
-          target="_blank"
-          rel="noopener"
-          class="rail-link text-xs py-1.5 min-h-[36px] text-slate-300"
+          href="/workbench"
+          data-nav="/workbench"
+          class="btn-tactile inline-flex items-center justify-center min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs sm:text-sm font-semibold whitespace-nowrap"
         >
-          <span>OpenAPI Swagger ↗</span>
+          Audit Documents
         </a>
       </div>
-    </aside>
-
-    <!-- Main Right Column -->
-    <div class="flex flex-col min-w-0 min-h-screen">
-      <!-- Compact Sticky Top Command Bar (56px) -->
-      <header class="top-chrome sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-sm border-b border-ledger px-4 sm:px-6 flex items-center justify-between gap-3">
-        <div class="flex items-center gap-2.5 min-w-0">
-          <button
-            id="mobile-menu-btn"
-            type="button"
-            command="show-modal"
-            commandfor="mobile-nav-dialog"
-            aria-label="Open navigation menu"
-            class="lg:hidden btn-tactile min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-md border border-ledger text-navy hover:bg-navy-soft"
-          >
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M4 12h16M4 17h16" />
-            </svg>
-          </button>
-
-          <div class="flex items-center gap-2 min-w-0 text-sm">
-            <span class="font-mono text-xs uppercase tracking-wider text-slate-600 hidden sm:inline">ClearPort AI</span>
-            <span class="text-slate-400 hidden sm:inline">/</span>
-            <span id="topbar-view-title" class="font-display font-bold text-navy truncate">Port Overview</span>
-          </div>
-        </div>
-
-        <div class="flex items-center gap-2 shrink-0">
-          <span
-            id="topbar-mode-pill"
-            class="hidden md:inline-flex items-center gap-1.5 font-mono text-[11px] px-2.5 py-1 rounded border border-amber-300 bg-brass-soft text-brass-text"
-          >
-            SAMPLE FIXTURE
-          </span>
-
-          <button
-            type="button"
-            data-open-cmd
-            class="btn-tactile min-h-[40px] px-3 py-1.5 rounded-md border border-ledger bg-paper hover:border-navy text-navy text-xs font-medium inline-flex items-center gap-2"
-          >
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="11" cy="11" r="7" />
-              <path stroke-linecap="round" stroke-linejoin="round" d="M20 20l-3.5-3.5" />
-            </svg>
-            <span class="hidden sm:inline">Jump or Run…</span>
-            <kbd class="hidden sm:inline font-mono text-[10px] px-1 py-0.5 rounded bg-white border border-ledger text-slate-600">Ctrl&nbsp;K</kbd>
-          </button>
-
-          <button
-            id="topbar-pdf-btn"
-            type="button"
-            class="hidden sm:inline-flex btn-tactile min-h-[40px] px-3 py-1.5 rounded-md bg-navy hover:bg-navy-hover text-white text-xs font-semibold items-center gap-1.5"
-          >
-            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16" />
-            </svg>
-            <span>Download PDF Report</span>
-          </button>
-        </div>
-      </header>
-
-      <!-- Polite live status banner for screen readers and async updates -->
-      <div id="global-status" role="status" aria-live="polite" class="sr-only"></div>
-
-      <!-- View Container (Swapped cleanly by History API router in /app.js) -->
-      <main id="view-root" class="flex-1 min-w-0 ledger-grid"></main>
-
-      <!-- Subtle Professional Footer -->
-      <footer class="no-print border-t border-ledger bg-white px-4 sm:px-6 py-4 text-xs text-slate-600 flex flex-col sm:flex-row items-center justify-between gap-2">
-        <span>ClearPort AI · Zero-Integration Export LC &amp; Indian Customs Pre-Audit</span>
-        <span id="footer-engine-summary" class="font-mono text-[11px]">Layer 1: Gemini 4 Interactions API (store=False) · Layer 2: Deterministic Python Decimal Engine</span>
-      </footer>
     </div>
-  </div>
+  </header>
 
-  <!-- Live Toast Notification Region (429 / 503 / 422 / Re-Audit / PDF feedback) -->
+  <!-- Screen Reader Live Announcer -->
+  <div id="global-status" role="status" aria-live="polite" class="sr-only"></div>
+
+  <!-- Main View Stage (Swapped cleanly by History API router in /app.js) -->
+  <main id="view-root" class="flex-1 min-w-0"></main>
+
+  <!-- Calm Enterprise Footer (Discreet Developers Hub Link for Judges & Engineers) -->
+  <footer class="no-print bg-ocean-deep text-slate-300 border-t border-white/10">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-sm">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="font-display font-bold text-white text-base" translate="no">ClearPort</span>
+        <span class="text-slate-400 text-xs">Global maritime document compliance, shipment tracking, and route intelligence.</span>
+      </div>
+      <nav aria-label="Footer Navigation" class="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-slate-300">
+        <a href="/" data-nav="/" class="hover:text-white transition-colors">Overview</a>
+        <a href="/tracker" data-nav="/tracker" class="hover:text-white transition-colors">Track Shipment</a>
+        <a href="/workbench" data-nav="/workbench" class="hover:text-white transition-colors">Document Audit</a>
+        <a href="/ports" data-nav="/ports" class="hover:text-white transition-colors">Ports &amp; Routes</a>
+        <a href="/savings" data-nav="/savings" class="hover:text-white transition-colors">Cost &amp; Insurance</a>
+        <a href="/developers" data-nav="/developers" class="text-sky-300 hover:text-white transition-colors">Developers</a>
+      </nav>
+    </div>
+  </footer>
+
+  <!-- Toast Notification Region -->
   <div id="toast-region" aria-live="polite" aria-atomic="true" class="no-print fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"></div>
 
   <!-- Mobile Navigation Drawer (Native <dialog>) -->
   <dialog id="mobile-nav-dialog" class="mobile-nav-dialog" closedby="any" aria-labelledby="mobile-nav-title">
-    <div class="p-4 flex items-center justify-between border-b border-white/15">
+    <div class="p-4 flex items-center justify-between border-b border-hairline">
       <div class="flex items-center gap-2.5">
-        <div class="w-8 h-8 rounded bg-brass flex items-center justify-center font-display font-extrabold text-white text-xs">CP</div>
-        <h2 id="mobile-nav-title" class="font-display font-bold text-base text-white">ClearPort AI</h2>
+        <div class="w-8 h-8 rounded-lg bg-brand flex items-center justify-center text-white shrink-0" aria-hidden="true">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="5" r="2.2" />
+            <path d="M12 7.5V21M5 13H2a10 10 0 0 0 20 0h-3M8.5 16 12 12.5 15.5 16" />
+          </svg>
+        </div>
+        <h2 id="mobile-nav-title" class="font-display font-bold text-base text-ocean-navy" translate="no">ClearPort</h2>
       </div>
       <form method="dialog">
-        <button type="submit" aria-label="Close menu" class="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded border border-white/20 text-white text-lg">
+        <button type="submit" aria-label="Close navigation menu" class="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-hairline text-ocean-navy text-lg hover:bg-mist">
           &times;
         </button>
       </form>
     </div>
+    <div class="p-4 border-b border-hairline">
+      <p class="text-xs font-medium text-slate-600 mb-2">Your role on this shipment</p>
+      <div role="group" aria-label="Mobile trade role switcher" class="grid grid-cols-2 bg-mist p-1 rounded-lg border border-hairline">
+        <button type="button" data-set-role="seller" class="role-pill btn-tactile min-h-[44px] rounded-md text-xs font-semibold">Exporter (Seller)</button>
+        <button type="button" data-set-role="buyer" class="role-pill btn-tactile min-h-[44px] rounded-md text-xs font-semibold">Importer (Buyer)</button>
+      </div>
+    </div>
     <nav aria-label="Mobile navigation" class="p-3 space-y-1 flex-1 overflow-y-auto">
-      <a href="/" data-nav="/" class="rail-link">Port Overview</a>
-      <a href="/workbench" data-nav="/workbench" class="rail-link">Pre-Audit Workbench</a>
-      <a href="/trade-intel" data-nav="/trade-intel" class="rail-link">Trade Intelligence (Live)</a>
-      <a href="/documents" data-nav="/documents" class="rail-link">Document Vault</a>
-      <a href="/rules" data-nav="/rules" class="rail-link">Rule Engine &amp; Sandbox</a>
-      <a href="/api-console" data-nav="/api-console" class="rail-link">API &amp; Architecture</a>
-      <div class="pt-4 mt-4 border-t border-white/15 space-y-2">
-        <button type="button" data-quick-scenario="trapped" class="btn-tactile w-full min-h-[44px] rounded bg-brass-text text-white text-xs font-semibold">
-          Load Pune 4-Trap Packet
-        </button>
-        <button type="button" data-quick-scenario="clean" class="btn-tactile w-full min-h-[44px] rounded bg-white/10 text-white border border-white/20 text-xs font-semibold">
-          Load Clean Packet (0 Traps)
+      <a href="/" data-nav="/" class="mobile-nav-link">Overview</a>
+      <a href="/tracker" data-nav="/tracker" class="mobile-nav-link">Track Shipment</a>
+      <a href="/workbench" data-nav="/workbench" class="mobile-nav-link">Document Audit</a>
+      <a href="/ports" data-nav="/ports" class="mobile-nav-link">Ports &amp; Routes</a>
+      <a href="/savings" data-nav="/savings" class="mobile-nav-link">Cost &amp; Insurance</a>
+      <div class="pt-3 mt-3 border-t border-hairline space-y-1">
+        <a href="/developers" data-nav="/developers" class="mobile-nav-link text-slate-600">Developers &amp; API</a>
+        <button type="button" data-download-pdf class="btn-tactile w-full min-h-[44px] mt-2 rounded-lg bg-ocean-navy text-white text-xs font-semibold">
+          Download PDF Report
         </button>
       </div>
     </nav>
@@ -265,22 +200,22 @@
 
   <!-- Native Command Palette Dialog (Ctrl+K / Cmd+K) -->
   <dialog id="cmd-dialog" class="cmd-dialog" closedby="any" aria-labelledby="cmd-title">
-    <div class="p-3 border-b border-ledger flex items-center gap-2.5">
+    <div class="p-3 border-b border-hairline flex items-center gap-2.5">
       <svg class="w-4 h-4 text-slate-500 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="11" cy="11" r="7" />
         <path stroke-linecap="round" stroke-linejoin="round" d="M20 20l-3.5-3.5" />
       </svg>
-      <h2 id="cmd-title" class="sr-only">Command Palette</h2>
+      <h2 id="cmd-title" class="sr-only">Quick Search and Actions</h2>
       <input
         id="cmd-input"
         type="search"
         autofocus
         autocomplete="off"
-        placeholder="Jump to view, load packet, inspect PDF, or download amendment…"
+        placeholder="Jump to Shipment Tracker, Document Audit, Ports, Savings, or Developer API…"
         class="flex-1 text-base sm:text-sm bg-transparent border-0 outline-none text-slate-900 placeholder:text-slate-500"
       />
       <form method="dialog">
-        <button type="submit" aria-label="Close command palette" class="min-h-[36px] px-2.5 rounded border border-ledger text-[11px] font-mono text-slate-600 hover:bg-paper">
+        <button type="submit" aria-label="Close quick search" class="min-h-[44px] sm:min-h-[36px] px-3 rounded-md border border-hairline text-xs text-slate-600 hover:bg-mist">
           Esc
         </button>
       </form>

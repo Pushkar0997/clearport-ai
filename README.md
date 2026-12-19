@@ -16,20 +16,18 @@ Pure LLM wrappers hallucinate banking arithmetic, tolerance bounds, and calendar
 
 ---
 
-## 1-Minute Judge Walkthrough (Every Button & View Is Live)
+## 1-Minute Judge Walkthrough (Every View & Button Is Live)
 
-1. **Port Overview (`/` — 0:00–0:10):** See the live active corridor manifest (`INNSA → NLRTM`), animated vessel clearance map, real port terminal photography, and dynamic financial exposure (`USD 1,800.00` = `$375` bank discrepancy fees + `$1,425` RoDTEP remission at risk).
-2. **Live Multimodal Audit & Closed-Loop Re-Audit (`/workbench` — 0:10–0:30):**
-   - Click **`Run Live gemini-4-neon on 4 PDFs`** (or drag-and-drop your own 1–6 PDFs; try uploading a non-trade resume PDF to trigger the friendly HTTP `422` guard).
-   - Inspect the **5 atomic discrepancies** across the **4 planted Pune traps** (`UCP-001` late shipment +2d, `UCP-005` omitted `Grade EN24, Heat Treated`, `UCP-006A` 140 kg gross weight mismatch, `IND-001` HS `8483.10.91` vs `8483.10.99`, `IND-002` missing RoDTEP declaration) alongside inline PDF previews in the **`PDFs`** tab.
-   - Click **`Fix & Re-Audit`** → **`Auto-Fill Compliant Values`** → **`Re-Verify Bundle Now`** (`POST /api/reaudit`) — watch status flip live from **`BANK REJECT RISK`** to **`CLEAR — BANKABLE`** (`0` discrepancies, `USD 0.00` exposure, emerald corridor map).
-   - Click **`Download PDF Report`** (`POST /api/audit/report-pdf`) to download a formatted multi-page ReportLab A4 compliance dossier.
-3. **Live Google Search Trade Intelligence (`/trade-intel` — 0:30–0:50):**
-   - Drag the **Delay Days** slider to see exact INR/USD port demurrage + container detention + LC delay penalty recalculate live, then click **`Run Live Route Intelligence`** (`POST /api/trade-intel/route`) for real public Red Sea/Suez/port disruption alerts, backup routing, Delay Notice Email, and clickable Google Search citations.
-   - Switch to **Cargo Insurance, Incoterms 2020 & HS Market Advisor** (`POST /api/trade-intel/advisory`) to inspect deterministic ICC Incoterms 2020 risk transfer, exact 110% UCP 600 Art. 28 marine insurance cover, and grounded 8-digit ITC-HS importing markets & DGFT RoDTEP incentives.
-4. **Deterministic Boundary Proof & API Console (`/rules` & `/api-console` — 0:50–1:00):**
-   - Click **`Try USD 149,625.01 (+0.01 Overdraw)`** in `/rules` (`POST /api/verify-bundle`) to prove exact cent-level Python `Decimal` precision (`UCP-004B` flips to `FAIL` at +$0.01).
-   - Open `/api-console` or `/docs` to execute any endpoint live and copy `curl` / `powershell` / `python` snippets.
+1. **Overview (`/` — 0:00–0:10):** Enterprise maritime landing with real port terminal photography, a live floating **Shipment Overview** card (`Nhava Sheva → Rotterdam`, 6-stage Port-to-Port progress bar, `$1,800` immediate savings identified), an interactive **Exporter (Seller) ↔ Importer (Buyer)** toggle across the entire app, 3-step onboarding, and live container cost-savings breakdown.
+2. **End-to-End Shipment Tracker (`/tracker` — 0:10–0:20):** Interactive **6-Stage Port-to-Port Lifecycle** (`Contract & LC` → `Docs Check` → `Origin Port` → `Ocean Transit` → `Rotterdam` → `Bank Release`), clickable stage detail panel, animated ocean corridor map, role-specific **Seller / Buyer Action Checklist**, and itemized **Cost-Savings Ledger**.
+3. **Document Audit & Closed-Loop Fix (`/workbench` — 0:20–0:38):**
+   - Upload 1–6 shipping PDFs or click **`Re-Scan 4 Sample PDFs Live`** (powered by `gemini-4-neon`; uploading a non-trade resume PDF triggers the friendly HTTP `422` guard).
+   - Inspect the **5 atomic discrepancies** across the **4 planted Pune traps** (`UCP-001` late shipment +2d, `UCP-005` omitted `Grade EN24, Heat Treated`, `UCP-006A` 140 kg gross weight mismatch, `IND-001` HS `8483.10.91` vs `8483.10.99`, `IND-002` missing RoDTEP declaration) alongside inline PDFs in **`Original PDFs`**.
+   - Open **`Fix & Re-Verify`** → click **`Auto-Fill Compliant Values`** → **`Re-Verify Shipment`** (`POST /api/reaudit`) to watch status flip live from **`Bank Rejection Risk`** to **`Bank-Ready`** (`0` issues, `$0.00` exposure).
+   - Click **`Download PDF Report`** (`POST /api/audit/report-pdf`) to download a formatted multi-page ReportLab A4 executive compliance report.
+4. **Live Ports, Routes & Demurrage (`/ports` — 0:38–0:48):** Slide **Delay Days** to calculate exact INR/USD port demurrage, container detention, and LC delay penalty live, then click **`Check Live Route Conditions`** (`POST /api/trade-intel/route`) for real Google Search Red Sea/Suez/port congestion alerts, backup routing, Delay Notice Email, and clickable citations.
+5. **Cost Savings, Marine Insurance & Incoterms (`/savings` — 0:48–0:55):** Click any **Incoterms 2020** term (`EXW`–`DDP`) or change shipment value to see Seller vs. Buyer stage coverage (out of 7 ICC delivery stages) and exact 110% UCP 600 Art. 28 marine cargo insurance cover update live, then run **`Run Insurance & HS Check`** (`POST /api/trade-intel/advisory`) for live importing markets, certificates, and Indian RoDTEP incentives.
+6. **Developers & Architecture (`/developers`, `/rules`, `/documents`, `/api-console` — 0:55–1:00):** Discreet footer link for engineers & judges: click **`Try $149,625.01 (+0.01)`** in the 20-Rule Boundary Sandbox (`POST /api/verify-bundle`) to prove exact cent-level Python `Decimal` math (`UCP-004B` flips to `FAIL` at +$0.01), verify SHA-256 PDF digests, or invoke every REST endpoint live.
 
 ---
 
@@ -46,10 +44,10 @@ clearport-ai/
 │   ├── trade_intel.py   # Live Google Search route/HS intel + deterministic demurrage & Incoterms math
 │   └── main.py          # Stateless FastAPI application & SPA shell routes
 ├── frontend/
-│   ├── index.html       # 6-view shell, command rail, native <dialog> palette & mobile drawer, toast region
-│   ├── styles.css       # Maritime Navy / Port Amber / Archival Paper tokens & 60fps CSS motion
-│   ├── app.js           # Modular History API router & live interactive client
-│   └── assets/          # Real maritime editorial photography (port-terminal, cargo-vessel, port-control)
+│   ├── index.html       # Enterprise top-navbar shell, Seller/Buyer toggle, native <dialog> palette & drawer
+│   ├── styles.css       # Ocean Navy / Maritime Blue / Cool Mist design tokens & 60fps CSS motion
+│   ├── app.js           # Modular History API router across Overview, Tracker, Audit, Ports, Savings & Dev Hub
+│   └── assets/          # Real maritime photography (port-terminal, cargo-vessel, port-control)
 ├── sample_data/
 │   └── generate_samples.py  # Generates 4 realistic Pune -> Rotterdam export PDFs with 4 planted traps
 ├── tests/

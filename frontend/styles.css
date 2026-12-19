@@ -1,26 +1,23 @@
-/* ClearPort AI — Maritime Operating System Design Tokens & Craft Styles */
+/* ClearPort — Enterprise Global Maritime Design System (Stitch + Modern Web Guidance) */
 
 :root {
   color-scheme: light;
-  --harbor: #06111F;
-  --harbor-elevated: #0C2038;
-  --navy: #0F294A;
-  --navy-hover: #183A66;
-  --brass: #C46D1B;
-  --brass-text: #9A4D08;
-  --brass-hover: #844106;
-  --ground: #F5F3EC;
+  --ocean-deep: #061529;
+  --ocean-navy: #0A2540;
+  --brand-blue: #0066E5;
+  --brand-blue-hover: #004FB5;
+  --brand-blue-soft: #EBF3FF;
+  --canvas: #F6F9FC;
   --surface: #FFFFFF;
-  --surface-subtle: #EDF1F6;
+  --border: #E2E8F0;
   --ink: #0F172A;
   --ink-muted: #475569;
-  --border: #D5DDE7;
-  --border-dark: rgba(255, 255, 255, 0.14);
-  --danger: #B91C1C;
+  --ok: #047857;
   --warn: #B45309;
-  --ok: #15803D;
+  --danger: #B91C1C;
+  --shadow-card: 0 4px 12px rgba(10, 37, 64, 0.06), 0 1px 2px rgba(10, 37, 64, 0.04);
+  --shadow-float: 0 20px 44px rgba(6, 21, 41, 0.28), 0 4px 12px rgba(6, 21, 41, 0.14);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --rail-width: 248px;
 }
 
 *, *::before, *::after {
@@ -28,7 +25,7 @@
 }
 
 html {
-  background-color: var(--ground);
+  background-color: var(--canvas);
   color: var(--ink);
   font-family: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
   line-height: 1.55;
@@ -40,12 +37,12 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
-  background-color: var(--ground);
+  background-color: var(--canvas);
   overflow-x: clip;
 }
 
 ::selection {
-  background-color: var(--brass);
+  background-color: var(--brand-blue);
   color: #FFFFFF;
 }
 
@@ -61,20 +58,13 @@ body {
   letter-spacing: -0.025em;
 }
 
-.ledger-grid {
-  background-image:
-    linear-gradient(to right, rgba(15, 41, 74, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(15, 41, 74, 0.035) 1px, transparent 1px);
-  background-size: 32px 32px;
-}
-
 /* Focus rings */
 :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
-  outline: 2px solid var(--brass);
+  outline: 2px solid var(--brand-blue);
   outline-offset: 2px;
 }
 
-/* Tactile controls — explicit properties only, never transition: all */
+/* Tactile controls — explicit compositor properties only, never transition: all */
 .btn-tactile {
   touch-action: manipulation;
   transition:
@@ -91,110 +81,153 @@ body {
   cursor: not-allowed;
 }
 
-/* App Shell Layout: Persistent Left Rail + Fluid Main Stage */
-.app-shell {
-  display: grid;
-  grid-template-columns: 1fr;
-  min-height: 100vh;
-}
-
-@media (min-width: 1024px) {
-  .app-shell {
-    grid-template-columns: var(--rail-width) minmax(0, 1fr);
-  }
-}
-
-.nav-rail {
-  background-color: var(--harbor);
-  color: #E2E8F0;
-  border-right: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.rail-link {
+/* Top Navigation Bar Links (Modern Web Guidance: aria-current shape indicator, no weight shift) */
+.top-nav-link {
   position: relative;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.65rem;
-  min-height: 44px;
-  padding: 0.55rem 0.75rem;
-  border-radius: 0.4rem;
-  color: #CBD5E1;
+  height: 100%;
+  padding: 0 0.85rem;
   font-size: 0.875rem;
   font-weight: 500;
+  color: #475569;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+@media (hover: hover) {
+  .top-nav-link:hover {
+    color: var(--ocean-navy);
+  }
+}
+.top-nav-link[aria-current="page"] {
+  color: var(--brand-blue);
+}
+.top-nav-link[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  left: 0.85rem;
+  right: 0.85rem;
+  bottom: 0;
+  border-bottom: 2px solid var(--brand-blue);
+}
+
+/* Segmented Role Switcher Pills */
+.role-pill {
+  color: #475569;
+  background-color: transparent;
+}
+.role-pill[aria-pressed="true"] {
+  background-color: #FFFFFF;
+  color: var(--ocean-navy);
+  box-shadow: 0 1px 3px rgba(10, 37, 64, 0.12);
+}
+
+/* Mobile Nav Links */
+.mobile-nav-link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.6rem 0.85rem;
+  border-radius: 0.5rem;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: var(--ocean-navy);
   text-decoration: none;
   transition: background-color 140ms ease, color 140ms ease;
 }
+.mobile-nav-link[aria-current="page"] {
+  background-color: var(--brand-blue-soft);
+  color: var(--brand-blue);
+}
 
+/* Accessible Single-Row Tabs (Modern Web Guidance: aria-selected underline via ::after, horizontal scroll) */
+.tab-scroller {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: inline proximity;
+}
+.tab-scroller::-webkit-scrollbar {
+  display: none;
+}
+.tab-item {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
+  min-height: 44px;
+  padding: 0.6rem 0.85rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: #475569;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
 @media (hover: hover) {
-  .rail-link:hover {
-    background-color: rgba(255, 255, 255, 0.08);
-    color: #FFFFFF;
+  .tab-item:hover {
+    color: var(--ocean-navy);
   }
 }
-
-.rail-link[aria-current="page"] {
-  background-color: rgba(196, 109, 27, 0.18);
-  color: #FFFFFF;
+.tab-item[aria-selected="true"] {
+  color: var(--brand-blue);
 }
-
-.rail-link[aria-current="page"]::before {
+.tab-item[aria-selected="true"]::after {
   content: "";
   position: absolute;
-  left: -0.75rem;
-  top: 0.5rem;
-  bottom: 0.5rem;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background-color: var(--brass);
+  left: 0.5rem;
+  right: 0.5rem;
+  bottom: 0;
+  border-bottom: 2px solid var(--brand-blue);
 }
 
-/* Real Maritime Photography Surfaces (directional scrims for WCAG AA+) */
+/* Elevated Enterprise Cards */
+.card-surface {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-card);
+}
+.card-float {
+  background-color: var(--surface);
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 0.875rem;
+  box-shadow: var(--shadow-float);
+}
+
+/* Real Maritime Photography Surfaces (Crisp Ocean-Navy Directional Scrims for WCAG AA+) */
 .photo-hero-port {
   position: relative;
-  background-color: var(--harbor);
+  background-color: var(--ocean-deep);
   background-image:
-    linear-gradient(100deg, rgba(6, 17, 31, 0.96) 0%, rgba(12, 32, 56, 0.88) 48%, rgba(6, 17, 31, 0.58) 100%),
+    linear-gradient(106deg, rgba(6, 21, 41, 0.88) 0%, rgba(10, 37, 64, 0.56) 46%, rgba(6, 21, 41, 0.34) 100%),
     url("/assets/port-terminal.jpg");
   background-size: cover;
-  background-position: center 46%;
+  background-position: center 42%;
 }
 
 .photo-corridor-vessel {
   position: relative;
-  background-color: var(--harbor);
+  background-color: var(--ocean-deep);
   background-image:
-    linear-gradient(105deg, rgba(6, 17, 31, 0.94) 0%, rgba(12, 32, 56, 0.82) 52%, rgba(6, 17, 31, 0.35) 100%),
+    linear-gradient(180deg, rgba(6, 21, 41, 0.80) 0%, rgba(10, 37, 64, 0.68) 52%, rgba(6, 21, 41, 0.84) 100%),
     url("/assets/cargo-vessel.jpg");
   background-size: cover;
   background-position: center;
 }
 
-.photo-control-bridge {
-  position: relative;
-  background-color: var(--harbor);
-  background-image:
-    linear-gradient(100deg, rgba(6, 17, 31, 0.95) 0%, rgba(12, 32, 56, 0.84) 55%, rgba(6, 17, 31, 0.45) 100%),
-    url("/assets/port-control.jpg");
-  background-size: cover;
-  background-position: center;
-}
-
-.blueprint-grid-overlay {
-  pointer-events: none;
-  background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
-  background-size: 40px 40px;
-}
-
-/* Native <dialog> command palette + mobile drawer (Modern Web Guidance) */
+/* Native <dialog> Modals & Mobile Drawer */
 dialog:modal {
   overscroll-behavior: contain;
 }
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background-color: rgba(6, 17, 31, 0.65);
+  background-color: rgba(6, 21, 41, 0.55);
   backdrop-filter: blur(3px);
 }
 
@@ -202,15 +235,11 @@ dialog.cmd-dialog {
   width: min(620px, calc(100vw - 2rem));
   max-height: min(520px, calc(100dvh - 4rem));
   padding: 0;
-  border: 1px solid #CBD5E1;
+  border: 1px solid var(--border);
   border-radius: 0.75rem;
   background: #FFFFFF;
-  color: #0F172A;
-  box-shadow: 0 24px 60px rgba(6, 17, 31, 0.35), 0 4px 14px rgba(6, 17, 31, 0.14);
-}
-
-.dark-inputs {
-  color-scheme: dark;
+  color: var(--ink);
+  box-shadow: 0 24px 60px rgba(6, 21, 41, 0.3), 0 4px 14px rgba(6, 21, 41, 0.12);
 }
 dialog.cmd-dialog[open] {
   display: flex;
@@ -221,19 +250,23 @@ dialog.mobile-nav-dialog {
   margin: 0;
   height: 100dvh;
   max-height: 100dvh;
-  width: min(290px, 86vw);
+  width: min(300px, 86vw);
   padding: 0;
   border: 0;
-  border-right: 1px solid rgba(255, 255, 255, 0.15);
-  background: var(--harbor);
-  color: #FFFFFF;
+  border-right: 1px solid var(--border);
+  background: #FFFFFF;
+  color: var(--ink);
 }
 dialog.mobile-nav-dialog[open] {
   display: flex;
   flex-direction: column;
 }
 
-/* Native <progress> bar per Modern Web Guidance */
+.dark-inputs {
+  color-scheme: dark;
+}
+
+/* Native <progress> Bar */
 progress.pipeline-progress {
   appearance: none;
   border: 0 solid;
@@ -250,13 +283,13 @@ progress.pipeline-progress::-webkit-progress-bar {
   background: transparent;
 }
 progress.pipeline-progress::-webkit-progress-value {
-  background: var(--brass);
+  background: var(--brand-blue);
   border-radius: 999px;
   transition: inline-size 260ms var(--ease-out);
   animation: var(--progress-bar-animation, none);
 }
 progress.pipeline-progress::-moz-progress-bar {
-  background: var(--brass);
+  background: var(--brand-blue);
   border-radius: 999px;
   transition: inline-size 260ms var(--ease-out);
   animation: var(--progress-bar-animation, none);
@@ -273,7 +306,7 @@ progress.pipeline-progress:indeterminate {
   to { translate: 100cqi; }
 }
 
-/* SVG animated arcs & sea corridor */
+/* SVG Animated Arcs & Maritime Route */
 .gauge-arc {
   transition: stroke-dashoffset 280ms var(--ease-out), stroke 200ms ease;
 }
@@ -291,29 +324,28 @@ progress.pipeline-progress:indeterminate {
     background-color 150ms var(--ease-out);
 }
 .dropzone.is-dragover {
-  border-color: var(--brass);
-  background-color: #FEF5E7;
+  border-color: var(--brand-blue);
+  background-color: var(--brand-blue-soft);
 }
 
-/* Code scrollbars */
+/* Code Scrollbars */
 .code-scroll {
   scrollbar-width: thin;
-  scrollbar-color: #64748B #06111F;
+  scrollbar-color: #64748B #061529;
 }
 
-/* Fast native View Transitions */
+/* Fast Native View Transitions */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation-duration: 120ms;
   animation-timing-function: var(--ease-out);
 }
 
-/* Scroll margin for sticky topbar */
 [id] {
-  scroll-margin-top: 76px;
+  scroll-margin-top: 80px;
 }
 
-/* Toast entrance animation (@starting-style per Modern Web Guidance) */
+/* Toast Entrance Animation (@starting-style) */
 .toast-card {
   pointer-events: auto;
   opacity: 1;
@@ -327,7 +359,7 @@ progress.pipeline-progress:indeterminate {
   }
 }
 
-/* Strict reduced-motion policy */
+/* Reduced Motion Guarantee */
 @media (prefers-reduced-motion: reduce) {
   progress.pipeline-progress {
     --progress-bar-indeterminate-animation-duration: 10s;
@@ -340,16 +372,13 @@ progress.pipeline-progress:indeterminate {
   }
 }
 
-/* Clean A4 Bank Submission Dossier print layout */
+/* Clean A4 Compliance Dossier Print Layout */
 @media print {
-  .nav-rail,
   .top-chrome,
   .no-print,
+  footer,
   dialog {
     display: none !important;
-  }
-  .app-shell {
-    display: block !important;
   }
   body {
     background: #FFFFFF !important;

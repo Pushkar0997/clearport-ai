@@ -1,8 +1,9 @@
 """ClearPort AI — FastAPI Application Entrypoint (Stateless Cloud Run Ready).
 
 Feature overview & use cases:
-- Serves the 6-view Maritime Compliance OS SPA (`/`, `/workbench`, `/trade-intel`,
-  `/documents`, `/rules`, `/api-console`) alongside versioned static assets and sample PDFs.
+- Serves the enterprise multi-view ClearPort SPA (`/`, `/tracker`, `/workbench`, `/ports`,
+  `/savings`, `/trade-intel`, `/developers`, `/documents`, `/rules`, `/api-console`) alongside
+  versioned static assets and sample PDFs.
 - Layer 1 + Layer 2 PDF audit endpoints (`GET /api/sample-packet`, `POST /api/audit`)
   with bounded chunked streaming, HTTP 422 Non-Trade PDF Guard, and 429/503 retry/fallback.
 - Closed-loop inline Fix & Re-Audit (`POST /api/reaudit`) and direct rule verification
@@ -177,8 +178,12 @@ def _compute_sample_digests() -> list[DocumentDigest]:
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/tracker", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/workbench", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/ports", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/savings", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/trade-intel", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/developers", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/documents", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/rules", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/api-console", response_class=HTMLResponse, include_in_schema=False)
