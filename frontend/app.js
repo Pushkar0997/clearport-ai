@@ -25,7 +25,7 @@ import {
   PORT_LOCAL_INTEL,
   TRADE_CORRIDORS,
   resolveActiveCorridor,
-} from "/corridors.js?v=20261220d";
+} from "/corridors.js?v=20261220f";
 
 // Lazy-loaded Three.js module cache (0 KB WebGL downloaded on non-3D routes).
 let threeScenesModule = null;
@@ -35,7 +35,7 @@ let threeMountSeq = 0;
 function loadThreeScenes() {
   if (threeScenesModule) return Promise.resolve(threeScenesModule);
   if (!threeScenesPromise) {
-    threeScenesPromise = import("/three-scenes.js?v=20261220d")
+    threeScenesPromise = import("/three-scenes.js?v=20261220f")
       .then((mod) => {
         threeScenesModule = mod;
         return mod;
@@ -5889,7 +5889,6 @@ async function mountActiveThreeScenes(root) {
             refreshFleet: false,
             refreshKpis: false,
           });
-          syncLocalPlaceDetailOverlay(true, port.code);
           return;
         }
         if (port.code === "CAPE") {
@@ -5897,28 +5896,23 @@ async function mountActiveThreeScenes(root) {
           state.globeRouteMode = "reroute";
           state.routeIntelForm.delay_days = cor.rerouteDeltaDays;
           syncPortsGlobeUiInPlace(viewRoot, { flyTo: false });
-          syncLocalPlaceDetailOverlay(true, "CAPE");
           return;
         }
         if (port.code === "SUEZ") {
           state.globeRouteMode = "primary";
           state.routeIntelForm.delay_days = 5;
           syncPortsGlobeUiInPlace(viewRoot, { flyTo: false });
-          syncLocalPlaceDetailOverlay(true, "SUEZ");
           return;
         }
         if (port.role === "factory") {
-          syncLocalPlaceDetailOverlay(true, port.code);
           return;
         }
         if (port.role === "origin") {
           state.routeIntelForm.origin_port = port.label;
           syncPortsGlobeUiInPlace(viewRoot, { flyTo: false });
-          syncLocalPlaceDetailOverlay(true, port.code);
         } else if (port.role === "dest") {
           state.routeIntelForm.destination_port = port.label;
           syncPortsGlobeUiInPlace(viewRoot, { flyTo: false });
-          syncLocalPlaceDetailOverlay(true, port.code);
         }
       },
     });

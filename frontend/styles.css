@@ -640,6 +640,25 @@ progress.pipeline-progress:indeterminate {
   pointer-events: none !important;
 }
 
+/* Smooth Atmospheric Cloud-Mist Veil for Silky Earth <-> Local 3D Dive Transitions */
+.local-dive-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 22;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    circle at 52% 44%,
+    rgba(232, 224, 212, 0.92) 0%,
+    rgba(180, 200, 218, 0.96) 52%,
+    rgba(24, 52, 84, 0.98) 100%
+  );
+  transition: opacity 380ms var(--ease-out);
+}
+.local-dive-veil.is-active {
+  opacity: 1;
+}
+
 /* Full-Viewport Unobstructed 3D Local Digital Twin Cinema HUD Shell (GPU-composited only) */
 .local-map-overlay {
   position: absolute;
@@ -649,15 +668,15 @@ progress.pipeline-progress:indeterminate {
   flex-direction: column;
   justify-content: space-between;
   background:
-    linear-gradient(180deg, rgba(4, 13, 26, 0.62) 0%, rgba(4, 13, 26, 0) 24%, rgba(4, 13, 26, 0) 68%, rgba(4, 13, 26, 0.72) 100%);
+    linear-gradient(180deg, rgba(6, 18, 34, 0.42) 0%, rgba(6, 18, 34, 0) 20%, rgba(6, 18, 34, 0) 72%, rgba(6, 18, 34, 0.56) 100%);
   opacity: 0;
   visibility: hidden;
   pointer-events: none !important;
-  transform: scale(1.02);
+  transform: scale(1.015);
   transition:
-    opacity 220ms var(--ease-out),
-    transform 220ms var(--ease-out),
-    visibility 0s linear 220ms;
+    opacity 420ms var(--ease-out),
+    transform 420ms var(--ease-out),
+    visibility 0s linear 420ms;
   overflow: hidden;
 }
 .local-map-overlay.is-open {
@@ -665,8 +684,8 @@ progress.pipeline-progress:indeterminate {
   visibility: visible;
   transform: scale(1);
   transition:
-    opacity 220ms var(--ease-out),
-    transform 220ms var(--ease-out),
+    opacity 420ms var(--ease-out),
+    transform 420ms var(--ease-out),
     visibility 0s linear 0s;
 }
 .local-map-overlay.is-open .local-hud-interactive {

@@ -13,8 +13,8 @@
  */
 
 import * as THREE from "/vendor/three.module.min.js";
-import { FACTORY_ROAD_ROUTES, MARITIME_PORTS, resolveActiveCorridor } from "/corridors.js?v=20261220d";
-import { createLocalDioramaController } from "/local-diorama.js?v=20261220d";
+import { FACTORY_ROAD_ROUTES, MARITIME_PORTS, resolveActiveCorridor } from "/corridors.js?v=20261220f";
+import { createLocalDioramaController, disposeLocalEnvForRenderer } from "/local-diorama.js?v=20261220f";
 
 // ---------------------------------------------------------------------------
 // Shared Lifecycle Registry & Persistent Camera State
@@ -56,7 +56,9 @@ function createSafeRenderer(containerEl, ariaLabel) {
   renderer.setSize(width, height, false);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 1.08;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.domElement.style.width = "100%";
   renderer.domElement.style.height = "100%";
   renderer.domElement.style.display = "block";
@@ -204,19 +206,19 @@ function buildProceduralEarthCanvases() {
   const ctx = canvas.getContext("2d");
 
   const oceanGrad = ctx.createLinearGradient(0, 0, 0, h);
-  oceanGrad.addColorStop(0, "#030B17");
-  oceanGrad.addColorStop(0.25, "#051428");
-  oceanGrad.addColorStop(0.5, "#071B34");
-  oceanGrad.addColorStop(0.75, "#051428");
-  oceanGrad.addColorStop(1, "#030B17");
+  oceanGrad.addColorStop(0, "#051428");
+  oceanGrad.addColorStop(0.25, "#082242");
+  oceanGrad.addColorStop(0.5, "#0b2e56");
+  oceanGrad.addColorStop(0.75, "#082242");
+  oceanGrad.addColorStop(1, "#051428");
   ctx.fillStyle = oceanGrad;
   ctx.fillRect(0, 0, w, h);
 
   // Whisper-subtle 15-degree cartographic graticule
-  ctx.lineWidth = 0.85;
+  ctx.lineWidth = 0.75;
   for (let lon = -180; lon <= 180; lon += 15) {
     const x = ((lon + 180) / 360) * w;
-    ctx.strokeStyle = lon % 30 === 0 ? "rgba(56, 189, 248, 0.09)" : "rgba(56, 189, 248, 0.035)";
+    ctx.strokeStyle = lon % 30 === 0 ? "rgba(125, 211, 252, 0.065)" : "rgba(125, 211, 252, 0.025)";
     ctx.beginPath();
     ctx.moveTo(x, 0);
     ctx.lineTo(x, h);
@@ -224,17 +226,39 @@ function buildProceduralEarthCanvases() {
   }
   for (let lat = -75; lat <= 75; lat += 15) {
     const y = ((90 - lat) / 180) * h;
-    ctx.strokeStyle = lat === 0 ? "rgba(56, 189, 248, 0.16)" : lat % 30 === 0 ? "rgba(56, 189, 248, 0.08)" : "rgba(56, 189, 248, 0.03)";
+    ctx.strokeStyle = lat === 0 ? "rgba(125, 211, 252, 0.12)" : lat % 30 === 0 ? "rgba(125, 211, 252, 0.06)" : "rgba(125, 211, 252, 0.022)";
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(w, y);
     ctx.stroke();
   }
 
-  // Refined landmass fill + razor-sharp 1.15px coastal hairline
-  ctx.fillStyle = "#0D2340";
-  ctx.strokeStyle = "rgba(56, 189, 248, 0.52)";
-  ctx.lineWidth = 1.15;
+  // Soft shallow coastal bathymetry glow around continents + natural satellite earth landmass tone
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "rgba(45, 160, 200, 0.22)";
+  ctx.lineWidth = 7.5;
+  for (const poly of WORLD_LAND_POLYGONS) {
+    ctx.beginPath();
+    poly.forEach(([lon, lat], idx) => {
+      const [x, y] = toXY(lon, lat);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.closePath();
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  const landGrad = ctx.createLinearGradient(0, 0, 0, h);
+  landGrad.addColorStop(0, "#1d3247");
+  landGrad.addColorStop(0.32, "#243b42");
+  landGrad.addColorStop(0.5, "#2b423a");
+  landGrad.addColorStop(0.7, "#243942");
+  landGrad.addColorStop(1, "#1c2d40");
+  ctx.fillStyle = landGrad;
+  ctx.strokeStyle = "rgba(148, 205, 232, 0.5)";
+  ctx.lineWidth = 1.1;
   ctx.lineJoin = "round";
   for (const poly of WORLD_LAND_POLYGONS) {
     ctx.beginPath();
@@ -493,6 +517,29 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   const labelLayer = document.createElement("div");
   labelLayer.className = "three-label-layer";
   containerEl.appendChild(labelLayer);
+
+  // Smooth atmospheric cloud-mist transition veil for silky Earth <-> Local 3D dives
+  const diveVeil = document.createElement("div");
+  diveVeil.className = "local-dive-veil";
+  diveVeil.setAttribute("aria-hidden", "true");
+  containerEl.appendChild(diveVeil);
+  let transitionSeq = 0;
+  let transitionTimers = [];
+  let transitionPhase = "idle"; // "idle" | "diving" | "switching" | "rising"
+  let transitionTargetPlace = null;
+
+  function clearDiveTimers() {
+    for (const id of transitionTimers) clearTimeout(id);
+    transitionTimers = [];
+  }
+
+  function cancelTransition() {
+    clearDiveTimers();
+    transitionSeq++;
+    transitionPhase = "idle";
+    transitionTargetPlace = null;
+    diveVeil.classList.remove("is-active");
+  }
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(36, viewW / viewH, 0.1, 60);
@@ -786,6 +833,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     hideGlobePills();
     localDiorama = createLocalDioramaController({
       placeCode,
+      renderer,
       labelLayer,
       reducedMotion: reduced,
       onSelectLandmark: (landmarkId) => {
@@ -813,14 +861,79 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     const coords = getPlaceCoords(placeCode);
     camState.targetLat = coords.lat;
     camState.targetLon = coords.lon;
-    camState.targetDist = openDetail ? 1.72 : 2.15;
-    if (openDetail) {
-      activateLocalDiorama(placeCode);
-      if (onZoomDetailChange) {
-        onZoomDetailChange({ open: true, placeCode, reason: "click" });
-      }
+    camState.targetDist = openDetail ? 1.38 : 2.15;
+
+    if (!openDetail) {
+      cancelTransition();
+      requestSingleRender();
+      return;
     }
+
+    // Prevent trackpad scroll-in or rapid clicks from starving an active transition to the same place
+    if ((transitionPhase === "diving" || transitionPhase === "switching") && transitionTargetPlace === placeCode) {
+      return;
+    }
+
+    clearDiveTimers();
+    const mySeq = ++transitionSeq;
+    transitionTargetPlace = placeCode;
+
+    if (reduced) {
+      transitionPhase = "idle";
+      transitionTargetPlace = null;
+      activateLocalDiorama(placeCode);
+      if (onZoomDetailChange) onZoomDetailChange({ open: true, placeCode, reason: "click" });
+      return;
+    }
+
+    if (detailOverlayOpen && localDiorama) {
+      // Smooth atmospheric crossfade when switching between two 3D Local Worlds (e.g. Expressway <-> Port)
+      transitionPhase = "switching";
+      diveVeil.classList.add("is-active");
+      transitionTimers.push(
+        setTimeout(() => {
+          if (disposed || mySeq !== transitionSeq) return;
+          activateLocalDiorama(placeCode);
+          if (onZoomDetailChange) onZoomDetailChange({ open: true, placeCode, reason: "switch" });
+          transitionTimers.push(
+            setTimeout(() => {
+              if (!disposed && mySeq === transitionSeq) {
+                diveVeil.classList.remove("is-active");
+                transitionPhase = "idle";
+                transitionTargetPlace = null;
+              }
+            }, 60)
+          );
+        }, 260)
+      );
+      return;
+    }
+
+    // Silky 520ms Orbital Earth Dive -> Cloud Mist Veil -> Settle gently into Local 3D World!
+    transitionPhase = "diving";
     requestSingleRender();
+    transitionTimers.push(
+      setTimeout(() => {
+        if (disposed || mySeq !== transitionSeq) return;
+        diveVeil.classList.add("is-active");
+      }, 210)
+    );
+    transitionTimers.push(
+      setTimeout(() => {
+        if (disposed || mySeq !== transitionSeq) return;
+        activateLocalDiorama(placeCode);
+        if (onZoomDetailChange) onZoomDetailChange({ open: true, placeCode, reason: "click" });
+        transitionTimers.push(
+          setTimeout(() => {
+            if (!disposed && mySeq === transitionSeq) {
+              diveVeil.classList.remove("is-active");
+              transitionPhase = "idle";
+              transitionTargetPlace = null;
+            }
+          }, 70)
+        );
+      }, 520)
+    );
   }
 
   function getTargetFocus(cor, mode, stageIdx = null) {
@@ -1089,7 +1202,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       camState.targetLon = ((camState.targetLon + dt * 0.35 + 540) % 360) - 180;
     }
 
-    const ease = reduced ? 1 : Math.min(1, dt * 6.8);
+    const ease = reduced ? 1 : Math.min(1, dt * 3.8);
     camState.lat += (camState.targetLat - camState.lat) * ease;
     camState.lon += shortestLonDelta(camState.lon, camState.targetLon) * ease;
     camState.dist += (camState.targetDist - camState.dist) * ease;
@@ -1238,6 +1351,15 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
 
   const onWheel = (e) => {
     e.preventDefault();
+    if (transitionPhase === "rising" || transitionPhase === "switching") return;
+    if (transitionPhase === "diving") {
+      if (e.deltaY > 0) {
+        cancelTransition();
+        camState.targetDist = Math.min(4.2, camState.dist + 0.35);
+        requestSingleRender();
+      }
+      return;
+    }
     if (detailOverlayOpen && localDiorama) {
       localDiorama.zoomBy(e.deltaY > 0 ? 4.2 : -4.2);
       requestSingleRender();
@@ -1346,6 +1468,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     if (disposed) return;
     disposed = true;
     loopActive = false;
+    cancelTransition();
     cancelAnimationFrame(rafId);
     cancelAnimationFrame(resizeRafId);
     resizeObserver.disconnect();
@@ -1362,6 +1485,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       localDiorama.dispose();
       localDiorama = null;
     }
+    disposeLocalEnvForRenderer(renderer);
     disposeObject3D(scene, hoistedRouteGeos, hoistedRouteMats);
     for (const g of hoistedRouteGeos) g.dispose();
     const seenM = new Set();
@@ -1373,6 +1497,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     }
     if (renderer.domElement.parentNode) renderer.domElement.parentNode.removeChild(renderer.domElement);
     if (labelLayer.parentNode) labelLayer.parentNode.removeChild(labelLayer);
+    if (diveVeil.parentNode) diveVeil.parentNode.removeChild(diveVeil);
     if (handle) {
       activeHandles.delete(handle);
       if (activeGlobeHandle === handle) activeGlobeHandle = null;
@@ -1440,6 +1565,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
 
   handle = {
     update(nextOpts = {}) {
+      if (nextOpts.flyTo) cancelTransition();
       if (Array.isArray(nextOpts.fleetShipments)) fleetShipments = nextOpts.fleetShipments;
       if (nextOpts.activeShipmentId !== undefined) activeShipmentId = nextOpts.activeShipmentId;
       if (typeof nextOpts.showAllFleet === "boolean") showAllFleet = nextOpts.showAllFleet;
@@ -1453,6 +1579,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       );
     },
     focusStage(stageIdx) {
+      cancelTransition();
       focusStageIdx = typeof stageIdx === "number" ? stageIdx : null;
       cameraLocked = true;
       const oPort = MARITIME_PORTS[activeCorridor.origin] || MARITIME_PORTS.INNSA;
@@ -1471,20 +1598,53 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       focusPlaceInternal(placeCode, opts);
     },
     zoomOutToEarth() {
-      deactivateLocalDiorama();
-      focusedPlaceCode = null;
-      cameraLocked = false;
+      if (transitionPhase === "rising") return;
+      clearDiveTimers();
+      const mySeq = ++transitionSeq;
       const f = getTargetFocus(activeCorridor, routeMode, null);
-      camState.targetLat = f.lat;
-      camState.targetLon = f.lon;
-      camState.targetDist = Math.max(2.75, f.dist);
-      if (onZoomDetailChange) onZoomDetailChange({ open: false, placeCode: null, reason: "zoom-out" });
-      requestSingleRender();
+
+      const finishReturn = () => {
+        if (disposed || mySeq !== transitionSeq) return;
+        deactivateLocalDiorama();
+        focusedPlaceCode = null;
+        cameraLocked = false;
+        camState.dist = reduced ? Math.max(2.75, f.dist) : 1.56;
+        camState.targetLat = f.lat;
+        camState.targetLon = f.lon;
+        camState.targetDist = Math.max(2.75, f.dist);
+        if (onZoomDetailChange) onZoomDetailChange({ open: false, placeCode: null, reason: "zoom-out" });
+        requestSingleRender();
+        transitionTimers.push(
+          setTimeout(() => {
+            if (!disposed && mySeq === transitionSeq) {
+              diveVeil.classList.remove("is-active");
+              transitionPhase = "idle";
+              transitionTargetPlace = null;
+            }
+          }, 60)
+        );
+      };
+
+      if (reduced || !detailOverlayOpen || !localDiorama) {
+        transitionPhase = "idle";
+        transitionTargetPlace = null;
+        diveVeil.classList.remove("is-active");
+        finishReturn();
+        return;
+      }
+
+      // Smooth drone ascent + atmospheric cloud veil -> Orbital Earth graceful pull-back
+      transitionPhase = "rising";
+      transitionTargetPlace = null;
+      localDiorama.startPullOutAscent();
+      diveVeil.classList.add("is-active");
+      transitionTimers.push(setTimeout(finishReturn, 290));
     },
     setDetailOverlayOpen(isOpen, placeCode = null) {
       if (isOpen && placeCode) {
         activateLocalDiorama(placeCode);
       } else if (!isOpen) {
+        cancelTransition();
         deactivateLocalDiorama();
       } else {
         detailOverlayOpen = Boolean(isOpen);
@@ -1509,6 +1669,15 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       requestSingleRender();
     },
     zoom(delta) {
+      if (transitionPhase === "rising" || transitionPhase === "switching") return;
+      if (transitionPhase === "diving") {
+        if (delta > 0) {
+          cancelTransition();
+          camState.targetDist = Math.min(4.2, camState.dist + delta);
+          requestSingleRender();
+        }
+        return;
+      }
       if (detailOverlayOpen && localDiorama) {
         localDiorama.zoomBy(delta * 14);
         requestSingleRender();
@@ -1525,6 +1694,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       requestSingleRender();
     },
     resetView() {
+      cancelTransition();
       deactivateLocalDiorama();
       focusedPlaceCode = null;
       cameraLocked = false;
