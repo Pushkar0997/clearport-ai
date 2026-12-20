@@ -583,47 +583,115 @@ progress.pipeline-progress:indeterminate {
   box-shadow: 0 2px 10px rgba(4, 120, 87, 0.35);
 }
 
-/* Google Maps-Style Seamless Zoom-In Local Tactical Map Overlay (GPU-composited only) */
+/* 3D-Projected Floating Landmark Pills inside Realistic Local 3D Digital Twin */
+.three-local-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 6;
+  min-height: 24px;
+  padding: 0.22rem 0.58rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background: rgba(5, 16, 33, 0.82);
+  backdrop-filter: blur(6px);
+  color: #f1f5f9;
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 4px 16px rgba(2, 11, 24, 0.45);
+  transition: opacity 160ms var(--ease-out), background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+.three-local-pin::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+.three-local-pin.is-port {
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #e0f2fe;
+}
+.three-local-pin.is-warn {
+  border-color: rgba(251, 191, 36, 0.7);
+  color: #fef3c7;
+}
+.three-local-pin.is-active {
+  z-index: 8;
+  background: #0066e5;
+  border-color: #93c5fd;
+  color: #ffffff;
+  box-shadow: 0 4px 18px rgba(0, 102, 229, 0.55);
+}
+.three-local-pin.is-hidden {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Hide Earth-only HUD bars cleanly when Full-Viewport 3D Local Cinema Mode is open */
+.three-stage-viewport.is-local-cinema .globe-only-hud {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Full-Viewport Unobstructed 3D Local Digital Twin Cinema HUD Shell (GPU-composited only) */
 .local-map-overlay {
   position: absolute;
   inset: 0;
   z-index: 25;
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   background:
-    radial-gradient(circle at 22% 22%, rgba(14, 165, 233, 0.14) 0%, transparent 56%),
-    linear-gradient(180deg, #061428 0%, #040d1a 100%);
+    linear-gradient(180deg, rgba(4, 13, 26, 0.62) 0%, rgba(4, 13, 26, 0) 24%, rgba(4, 13, 26, 0) 68%, rgba(4, 13, 26, 0.72) 100%);
   opacity: 0;
   visibility: hidden;
-  pointer-events: none;
-  transform: scale(1.035);
+  pointer-events: none !important;
+  transform: scale(1.02);
   transition:
     opacity 220ms var(--ease-out),
     transform 220ms var(--ease-out),
     visibility 0s linear 220ms;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
 }
 .local-map-overlay.is-open {
   opacity: 1;
   visibility: visible;
-  pointer-events: auto;
   transform: scale(1);
   transition:
     opacity 220ms var(--ease-out),
     transform 220ms var(--ease-out),
     visibility 0s linear 0s;
 }
-.local-blueprint-grid {
-  background-image:
-    linear-gradient(rgba(56, 189, 248, 0.06) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(56, 189, 248, 0.06) 1px, transparent 1px);
-  background-size: 28px 28px;
+.local-map-overlay.is-open .local-hud-interactive {
+  pointer-events: auto;
+}
+.local-cinema-card {
+  background: rgba(5, 16, 33, 0.82);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 12px 32px rgba(2, 11, 24, 0.45);
+}
+.local-pov-btn {
+  color: #cbd5e1;
+  background: transparent;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.local-pov-btn[aria-pressed="true"] {
+  background: #0066e5;
+  color: #ffffff;
 }
 .local-stop-chip {
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(6, 21, 41, 0.82);
-  color: #cbd5e1;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(5, 16, 33, 0.82);
+  backdrop-filter: blur(8px);
+  color: #e2e8f0;
   transition:
     border-color 140ms var(--ease-out),
     background-color 140ms var(--ease-out),
@@ -631,23 +699,14 @@ progress.pipeline-progress:indeterminate {
     transform 120ms var(--ease-out);
 }
 .local-stop-chip[aria-pressed="true"] {
-  border-color: rgba(52, 211, 153, 0.9);
-  background: rgba(6, 78, 59, 0.55);
+  border-color: rgba(52, 211, 153, 0.92);
+  background: rgba(6, 78, 59, 0.88);
   color: #ffffff;
 }
 .local-stop-chip.is-port-zone[aria-pressed="true"] {
-  border-color: rgba(56, 189, 248, 0.9);
-  background: rgba(0, 102, 229, 0.32);
+  border-color: rgba(56, 189, 248, 0.92);
+  background: rgba(0, 102, 229, 0.88);
   color: #ffffff;
-}
-@keyframes routeDashFlow {
-  to {
-    stroke-dashoffset: -28;
-  }
-}
-.local-route-flow {
-  stroke-dasharray: 8 6;
-  animation: routeDashFlow 1.8s linear infinite;
 }
 
 /* Dropzone */

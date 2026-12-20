@@ -149,6 +149,7 @@ ALLOWED_ROOT_STATIC = {
     "app.js": "application/javascript; charset=utf-8",
     "corridors.js": "application/javascript; charset=utf-8",
     "three-scenes.js": "application/javascript; charset=utf-8",
+    "local-diorama.js": "application/javascript; charset=utf-8",
 }
 ALLOWED_VENDOR_STATIC = {
     "three.module.min.js": "application/javascript; charset=utf-8",
@@ -389,6 +390,15 @@ async def serve_three_scenes_js() -> FileResponse:
     if not js_path.is_file():
         raise HTTPException(status_code=404, detail="three-scenes.js missing on disk.")
     return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["three-scenes.js"], headers=NO_CACHE_HEADERS)
+
+
+@app.get("/local-diorama.js", include_in_schema=False)
+async def serve_local_diorama_js() -> FileResponse:
+    """Serve realistic golden-hour 3D local expressway, port terminal, and strait digital twin module."""
+    js_path = FRONTEND_DIR / "local-diorama.js"
+    if not js_path.is_file():
+        raise HTTPException(status_code=404, detail="local-diorama.js missing on disk.")
+    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["local-diorama.js"], headers=NO_CACHE_HEADERS)
 
 
 @app.get("/vendor/{asset_name}", include_in_schema=False)

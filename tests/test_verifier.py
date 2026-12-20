@@ -1389,6 +1389,21 @@ def test_multi_shipment_fleet_crud_idor_and_cascade_erasure(
     assert rem_markers == 0
 
 
+def test_local_3d_diorama_static_serving_and_cache_headers() -> None:
+    """Verify the realistic 3D local diorama ES module and 3D scene bundle serve with no-cache headers."""
+    client = TestClient(app)
+    for asset_path in ("/local-diorama.js", "/three-scenes.js", "/corridors.js", "/app.js", "/styles.css"):
+        resp = client.get(asset_path)
+        assert resp.status_code == 200, f"{asset_path} failed with {resp.status_code}"
+        assert "no-cache" in resp.headers.get("cache-control", "").lower()
+    diorama_js = client.get("/local-diorama.js").text
+    assert "createLocalDioramaController" in diorama_js
+    assert "buildFactoryCorridorWorld" in diorama_js
+    assert "buildPortTerminalWorld" in diorama_js
+    assert "buildChokepointWorld" in diorama_js
+
+
+
 
 
 

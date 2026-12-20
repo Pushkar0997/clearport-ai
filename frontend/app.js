@@ -25,7 +25,7 @@ import {
   PORT_LOCAL_INTEL,
   TRADE_CORRIDORS,
   resolveActiveCorridor,
-} from "/corridors.js?v=20261220";
+} from "/corridors.js?v=20261220d";
 
 // Lazy-loaded Three.js module cache (0 KB WebGL downloaded on non-3D routes).
 let threeScenesModule = null;
@@ -35,7 +35,7 @@ let threeMountSeq = 0;
 function loadThreeScenes() {
   if (threeScenesModule) return Promise.resolve(threeScenesModule);
   if (!threeScenesPromise) {
-    threeScenesPromise = import("/three-scenes.js?v=20261220")
+    threeScenesPromise = import("/three-scenes.js?v=20261220d")
       .then((mod) => {
         threeScenesModule = mod;
         return mod;
@@ -207,7 +207,7 @@ const state = {
   savingWorkspaceAudit: false,
   savingsFilter: "ALL",
   globeRouteMode: "primary", // primary | reroute
-  globeDetail: { open: false, placeCode: null, selectedStopId: null },
+  globeDetail: { open: false, placeCode: null, selectedStopId: null, povMode: "cinematic", cardExpanded: true },
   containerViewMode: "xray", // xray | solid | vgm
   copilot: {
     messages: [],
@@ -2408,7 +2408,7 @@ function setRoute(path, { replace = false, skipRender = false, scrollTop = true,
   const next = normalizeRoute(path);
   if (state.route !== next) {
     state.errorMsg = null;
-    state.globeDetail = { open: false, placeCode: null, selectedStopId: null };
+    state.globeDetail = { open: false, placeCode: null, selectedStopId: null, povMode: "cinematic", cardExpanded: true };
   }
   if (next === "/rules") state.devTab = "rules";
   else if (next === "/documents") state.devTab = "documents";
@@ -3153,6 +3153,9 @@ function renderLocalPlaceDetailHtml(placeCode) {
   const baseCode = isFactory ? String(placeCode).split(":")[1] || activeShp?.origin_code || "INNSA" : String(placeCode || "INNSA");
   const port = MARITIME_PORTS[baseCode] || MARITIME_PORTS.INNSA;
   const isPortsView = state.route === "/ports" || state.route === "/trade-intel";
+  const povMode = state.globeDetail.povMode || "cinematic";
+  const cardOpen = state.globeDetail.cardExpanded !== false;
+  const isPaused = Boolean(document.querySelector('[data-globe-ctrl="toggle-pause"]')?.getAttribute("aria-pressed") === "true");
 
   if (isFactory) {
     const road = FACTORY_ROAD_ROUTES[baseCode] || FACTORY_ROAD_ROUTES.INNSA;
@@ -3160,152 +3163,82 @@ function renderLocalPlaceDetailHtml(placeCode) {
     const activeStop = waypoints.find((w) => w.id === state.globeDetail.selectedStopId) || waypoints[0];
     const activeIdx = Math.max(0, waypoints.findIndex((w) => w.id === activeStop.id));
     const facLabel = activeShp?.origin_code === baseCode && activeShp?.factory_location ? activeShp.factory_location : port.factoryName || road.corridorTitle;
-    const nodeCoords = waypoints.map((wp, i) => {
-      const t = waypoints.length > 1 ? i / (waypoints.length - 1) : 0;
-      const x = 68 + t * 504;
-      const y = 178 - Math.sin(t * Math.PI) * 56 + (i % 2 === 0 ? 10 : -14);
-      return { wp, x, y, i };
-    });
-    const pathD = nodeCoords
-      .map((pt, i) => {
-        if (i === 0) return `M ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
-        const prev = nodeCoords[i - 1];
-        const cx = ((prev.x + pt.x) * 0.5).toFixed(1);
-        return `Q ${cx} ${(prev.y - 18).toFixed(1)} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
-      })
-      .join(" ");
 
     return `
-      <div class="flex flex-col h-full p-3.5 sm:p-5 gap-3 text-white">
-        <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10 shrink-0">
-          <div class="flex flex-wrap items-center gap-2 min-w-0">
-            <button type="button" data-zoom-out-earth class="btn-tactile min-h-[44px] sm:min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-brand border border-white/20 text-white text-xs font-semibold shrink-0">
-              &larr; Earth View
-            </button>
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 font-mono text-[10px] font-bold">ROAD CORRIDOR</span>
-                <span class="font-mono text-[11px] text-slate-300 tabular-nums">${road.totalKm} km &middot; ${escapeHtml(road.driveHours)}</span>
-              </div>
-              <h3 class="font-display font-bold text-sm sm:text-base text-white truncate mt-0.5">
-                ${escapeHtml(facLabel)} &rarr; ${escapeHtml(port.name)} (${escapeHtml(port.code)})
-              </h3>
+      <!-- Top Unobstructed Cinema Bar (center sky passes pointer events directly to 3D canvas) -->
+      <div class="p-2 sm:p-3 flex flex-wrap items-start justify-between gap-2 text-white">
+        <div class="local-hud-interactive flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+          <button type="button" data-zoom-out-earth class="btn-tactile min-h-[44px] sm:min-h-[34px] px-3 rounded-lg bg-slate-950/85 hover:bg-brand border border-white/20 text-white text-xs font-semibold shrink-0">
+            &larr; Earth
+          </button>
+          <div class="px-2.5 py-1 rounded-lg bg-slate-950/75 border border-white/15 min-w-0">
+            <div class="flex items-center gap-1.5">
+              <span class="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/45 text-emerald-200 font-mono text-[10px] font-bold">3D EXPRESSWAY</span>
+              <span class="font-mono text-[10px] text-slate-200 tabular-nums hidden sm:inline">${road.totalKm} km &middot; ${escapeHtml(road.driveHours)}</span>
             </div>
-          </div>
-          <div class="flex items-center gap-1.5 shrink-0">
-            <button type="button" data-open-local-place="${escapeHtml(port.code)}" class="btn-tactile min-h-[44px] sm:min-h-[34px] px-3 rounded-lg bg-sky-500/20 hover:bg-brand border border-sky-400/45 text-sky-100 text-xs font-semibold">
-              Inspect ${escapeHtml(port.code)} Port
-            </button>
+            <p class="font-display font-bold text-xs sm:text-sm text-white truncate mt-0.5">${escapeHtml(facLabel)} &rarr; ${escapeHtml(port.code)}</p>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-3.5 flex-1 min-h-0">
-          <div class="lg:col-span-7 flex flex-col gap-2.5 min-w-0">
-            <div class="local-blueprint-grid relative rounded-xl border border-white/10 bg-slate-950/70 p-2.5 flex-1 min-h-[190px] flex flex-col justify-between overflow-hidden">
-              <div class="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
-                <span class="truncate">${escapeHtml(road.highwaySummary)}</span>
-                <span class="text-emerald-300 shrink-0">Click stop below to inspect</span>
-              </div>
-              <svg viewBox="0 0 640 270" class="w-full h-[185px] sm:h-[225px]" role="img" aria-label="Detailed factory to port highway blueprint from ${escapeHtml(facLabel)} to ${escapeHtml(port.name)}">
-                <!-- Coastal sea shelf on port edge -->
-                <path d="M 525 0 C 500 80 515 170 495 270 L 640 270 L 640 0 Z" fill="rgba(14, 165, 233, 0.14)" stroke="rgba(56, 189, 248, 0.35)" stroke-width="1.2" />
-                <text x="585" y="252" fill="rgba(125, 211, 252, 0.65)" font-size="10" font-family="monospace" text-anchor="middle">${baseCode === "INMAA" ? "BAY OF BENGAL" : "ARABIAN SEA"}</text>
-                <!-- Subtle terrain contours -->
-                <path d="M 0 225 Q 190 190 360 218 T 510 210" fill="none" stroke="rgba(52, 211, 153, 0.12)" stroke-width="1" />
-                <path d="M 0 92 Q 160 66 320 98 T 505 84" fill="none" stroke="rgba(52, 211, 153, 0.1)" stroke-width="1" />
-                <!-- Highway Road Casing + Animated Flow Line -->
-                <path d="${pathD}" fill="none" stroke="rgba(15, 23, 42, 0.95)" stroke-width="12" stroke-linecap="round" />
-                <path d="${pathD}" fill="none" stroke="rgba(52, 211, 153, 0.35)" stroke-width="7" stroke-linecap="round" />
-                <path d="${pathD}" fill="none" stroke="#34d399" stroke-width="2.4" stroke-linecap="round" class="local-route-flow" />
-
-                <!-- Illustrated Factory Silhouette at Start -->
-                <g transform="translate(${(nodeCoords[0].x - 24).toFixed(1)}, ${(nodeCoords[0].y - 54).toFixed(1)})">
-                  <rect x="0" y="16" width="44" height="20" rx="2" fill="#065f46" stroke="#34d399" stroke-width="1.2" />
-                  <polygon points="0,16 11,6 11,16 22,6 22,16 33,6 33,16" fill="#10b981" opacity="0.85" />
-                  <rect x="35" y="2" width="6" height="14" fill="#6ee7b7" />
-                  <text x="22" y="-4" fill="#a7f3d0" font-size="9.5" font-family="monospace" font-weight="700" text-anchor="middle">FACTORY</text>
-                </g>
-
-                <!-- Illustrated Port Gantry Crane & Berth at End -->
-                <g transform="translate(${(nodeCoords[nodeCoords.length - 1].x - 22).toFixed(1)}, ${(nodeCoords[nodeCoords.length - 1].y - 56).toFixed(1)})">
-                  <rect x="4" y="26" width="40" height="10" rx="2" fill="#0369a1" stroke="#38bdf8" stroke-width="1.2" />
-                  <path d="M 14 26 L 14 6 L 44 6 M 14 14 L 30 6 M 24 26 L 24 6" fill="none" stroke="#7dd3fc" stroke-width="1.5" />
-                  <text x="24" y="-3" fill="#bae6fd" font-size="9.5" font-family="monospace" font-weight="700" text-anchor="middle">${escapeHtml(port.code)} PORT</text>
-                </g>
-
-                <!-- Waypoint Nodes along Expressway -->
-                ${nodeCoords
-                  .map(({ wp, x, y, i }) => {
-                    const isSel = wp.id === activeStop.id;
-                    const fill = wp.kind === "port" ? "#38bdf8" : wp.kind === "customs" ? "#f59e0b" : "#34d399";
-                    return `
-                      <g>
-                        ${isSel ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="14" fill="${fill}" opacity="0.22" />` : ""}
-                        <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isSel ? 8 : 5.5}" fill="${fill}" stroke="#ffffff" stroke-width="${isSel ? 2.2 : 1.3}" />
-                        <text x="${x.toFixed(1)}" y="${(y + 23).toFixed(1)}" fill="${isSel ? "#ffffff" : "#94a3b8"}" font-size="10" font-family="monospace" font-weight="${isSel ? "700" : "500"}" text-anchor="middle">${wp.km} km</text>
-                        <text x="${x.toFixed(1)}" y="${(y + 36).toFixed(1)}" fill="${isSel ? "#a7f3d0" : "#cbd5e1"}" font-size="9.5" font-family="sans-serif" text-anchor="middle">${escapeHtml(wp.name.split(" ")[0])}</text>
-                        <text x="${x.toFixed(1)}" y="${(y - 13).toFixed(1)}" fill="#94a3b8" font-size="9" font-family="monospace" text-anchor="middle">${i + 1}</text>
-                      </g>`;
-                  })
-                  .join("")}
-              </svg>
-            </div>
-
-            <!-- Interactive Road Stop Selector Buttons (Keyboard & Touch Accessible) -->
-            <div class="flex flex-wrap gap-1.5" role="group" aria-label="Select road corridor stop">
-              ${waypoints
-                .map(
-                  (wp, idx) => `
-                <button type="button" data-local-stop="${escapeHtml(wp.id)}" aria-pressed="${wp.id === activeStop.id}" class="local-stop-chip btn-tactile min-h-[44px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium">
-                  <span class="font-mono text-emerald-300 mr-1">${idx + 1}.</span>${escapeHtml(wp.name.replace(/\s*[-/].*$/, "").split(" ").slice(0, 2).join(" "))}
-                </button>`
-                )
-                .join("")}
-            </div>
+        <div class="local-hud-interactive flex flex-wrap items-center gap-1 sm:gap-1.5 shrink-0">
+          <div role="group" aria-label="3D Drone camera POV" class="inline-flex items-center p-0.5 rounded-lg bg-slate-950/85 border border-white/20">
+            <button type="button" data-local-pov="cinematic" aria-pressed="${povMode === "cinematic"}" class="local-pov-btn btn-tactile min-h-[44px] sm:min-h-[30px] px-2 sm:px-2.5 rounded-md text-[11px] font-semibold"><span class="hidden sm:inline">Drone </span>Chase</button>
+            <button type="button" data-local-pov="landmark" aria-pressed="${povMode === "landmark"}" class="local-pov-btn btn-tactile min-h-[44px] sm:min-h-[30px] px-2 sm:px-2.5 rounded-md text-[11px] font-semibold"><span class="hidden sm:inline">Stop </span>POV</button>
+            <button type="button" data-local-pov="aerial" aria-pressed="${povMode === "aerial"}" class="local-pov-btn btn-tactile min-h-[44px] sm:min-h-[30px] px-2 sm:px-2.5 rounded-md text-[11px] font-semibold">Aerial</button>
           </div>
+          <button type="button" data-open-local-place="${escapeHtml(port.code)}" class="hidden sm:inline-flex btn-tactile min-h-[34px] px-2.5 rounded-lg bg-sky-500/25 hover:bg-brand border border-sky-400/50 text-sky-100 text-xs font-semibold items-center">
+            ${escapeHtml(port.code)} Terminal
+          </button>
+          <button type="button" data-globe-ctrl="toggle-pause" aria-pressed="${isPaused}" aria-label="Pause or resume 3D animation" class="btn-tactile min-h-[44px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg bg-slate-950/85 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">${isPaused ? "Play" : "Pause"}</button>
+          <button type="button" data-toggle-local-card aria-pressed="${cardOpen}" class="btn-tactile min-h-[44px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg bg-slate-950/85 hover:bg-brand border border-white/20 text-white text-[11px] font-semibold">${cardOpen ? "Hide" : "Intel"}</button>
+        </div>
+      </div>
 
-          <!-- Focused Stop Intelligence Card -->
-          <div class="lg:col-span-5 rounded-xl border border-white/12 bg-slate-950/85 p-3.5 sm:p-4 flex flex-col justify-between gap-3">
-            <div class="space-y-2.5">
-              <div class="flex items-center justify-between gap-2">
-                <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 font-mono text-[10px] font-bold">STOP ${activeIdx + 1} OF ${waypoints.length}</span>
-                <span class="font-mono text-[11px] text-sky-300 tabular-nums">${activeStop.km} km &middot; ${escapeHtml(activeStop.eta)}</span>
-              </div>
-              <div>
-                <h4 class="font-display font-bold text-sm text-white">${escapeHtml(activeStop.name)}</h4>
-                <p class="text-[11px] text-slate-400">${escapeHtml(activeStop.subtitle)}</p>
-              </div>
-              <div class="space-y-2 text-xs">
-                <div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-400/30">
-                  <span class="font-mono text-[10px] font-bold text-amber-300 block">POTENTIAL BOTTLENECK</span>
-                  <p class="text-slate-200 mt-0.5 leading-snug">${escapeHtml(activeStop.risk)}</p>
+      <!-- Bottom Floating Dock: Compact Collapsible Stop Card + Interactive Stop Camera Scrubber -->
+      <div class="p-2 sm:p-3 flex flex-col sm:flex-row sm:items-end justify-between gap-2 text-white">
+        ${
+          cardOpen
+            ? `<div class="local-hud-interactive local-cinema-card rounded-xl p-2.5 sm:p-3 w-full sm:w-[325px] max-h-[210px] overflow-y-auto sm:max-h-none sm:overflow-visible space-y-1.5 shrink-0">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-200 font-mono text-[10px] font-bold">STOP ${activeIdx + 1}/${waypoints.length}</span>
+                  <span class="font-mono text-[10px] text-sky-300 tabular-nums">${activeStop.km} km &middot; ${escapeHtml(activeStop.eta)}</span>
                 </div>
-                <div class="p-2.5 rounded-lg bg-white/5 border border-white/10">
-                  <span class="font-mono text-[10px] font-bold text-sky-300 block">REQUIRED DOCUMENTS</span>
-                  <p class="text-slate-200 mt-0.5 leading-snug">${escapeHtml(activeStop.doc)}</p>
+                <div>
+                  <h4 class="font-display font-bold text-xs sm:text-sm text-white leading-snug">${escapeHtml(activeStop.name)}</h4>
+                  <p class="text-[11px] text-slate-300 truncate">${escapeHtml(activeStop.subtitle)}</p>
                 </div>
-                <div class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-400/30">
-                  <span class="font-mono text-[10px] font-bold text-emerald-300 block">WHERE TO SAVE COST</span>
-                  <p class="text-emerald-100 mt-0.5 leading-snug">${escapeHtml(activeStop.saving)}</p>
+                <div class="space-y-1 text-[11px] leading-snug">
+                  <p class="text-amber-200"><strong class="font-mono text-[10px] text-amber-300">RISK:</strong> ${escapeHtml(activeStop.risk)}</p>
+                  <p class="text-emerald-200"><strong class="font-mono text-[10px] text-emerald-300">SAVE:</strong> ${escapeHtml(activeStop.saving)}</p>
                 </div>
-              </div>
-            </div>
-            <div class="flex flex-wrap gap-2 pt-1">
-              <button type="button" data-ask-ai="${escapeHtml(`Give me practical tips for ${activeStop.name} along the ${road.corridorTitle} road corridor (${road.highwaySummary}) for ${activeShp?.cargo_title || c?.cargoType || "export cargo"}.`)}" class="btn-tactile flex-1 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
-                Ask AI About Stop
-              </button>
-              ${
-                !isPortsView
-                  ? `<button type="button" data-theater-mode="container" data-container-preset="vgm" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold">3D Container</button>`
-                  : ""
-              }
-            </div>
-          </div>
+                <div class="flex items-center gap-1.5 pt-0.5">
+                  <button type="button" data-ask-ai="${escapeHtml(`Give me practical tips for ${activeStop.name} along the ${road.corridorTitle} road corridor (${road.highwaySummary}) for ${activeShp?.cargo_title || c?.cargoType || "export cargo"}.`)}" class="btn-tactile flex-1 min-h-[44px] sm:min-h-[32px] px-2.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-[11px] font-semibold">
+                    Ask AI About Stop
+                  </button>
+                  ${
+                    !isPortsView
+                      ? `<button type="button" data-theater-mode="container" data-container-preset="vgm" class="btn-tactile min-h-[44px] sm:min-h-[32px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[11px] font-semibold">3D Box</button>`
+                      : ""
+                  }
+                </div>
+              </div>`
+            : `<div></div>`
+        }
+
+        <div class="local-hud-interactive ${cardOpen ? "hidden sm:flex" : "flex"} flex-wrap sm:justify-end gap-1.5 max-w-full" role="group" aria-label="Fly 3D camera to road corridor stop">
+          ${waypoints
+            .map(
+              (wp, idx) => `
+            <button type="button" data-local-stop="${escapeHtml(wp.id)}" aria-pressed="${wp.id === activeStop.id}" class="local-stop-chip btn-tactile min-h-[44px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium">
+              <span class="font-mono text-emerald-300 mr-1">${idx + 1}.</span>${escapeHtml(wp.name.replace(/\s*[-/].*$/, "").split(" ").slice(0, 2).join(" "))}
+            </button>`
+            )
+            .join("")}
         </div>
       </div>`;
   }
 
-  // Port Terminal or Chokepoint Local Tactical Blueprint
+  // Realistic 3D Deep-Water Port Terminal or Maritime Chokepoint Strait Cinema HUD
   const intel = PORT_LOCAL_INTEL[baseCode] || PORT_LOCAL_INTEL.INNSA;
   const zones = intel.zones || [];
   const activeZone = zones.find((z) => z.id === state.globeDetail.selectedStopId) || zones[0];
@@ -3313,183 +3246,125 @@ function renderLocalPlaceDetailHtml(placeCode) {
   const isChoke = intel.type === "chokepoint";
   const riskBadgeCls =
     intel.riskLevel === "HIGH"
-      ? "bg-red-500/20 border-red-400/50 text-red-200"
+      ? "bg-red-500/25 border-red-400/55 text-red-200"
       : intel.riskLevel === "LOW"
-      ? "bg-emerald-500/20 border-emerald-400/45 text-emerald-200"
-      : "bg-amber-500/20 border-amber-400/45 text-amber-200";
-
-  const blueprintSvg = isChoke
-    ? `<svg viewBox="0 0 640 270" class="w-full h-[180px] sm:h-[220px]" role="img" aria-label="Tactical maritime corridor blueprint for ${escapeHtml(port.name)}">
-        <rect x="0" y="0" width="640" height="270" fill="rgba(7, 27, 52, 0.55)" />
-        <!-- Strait coastlines -->
-        <path d="M 0 0 L 265 0 C 285 70 250 135 280 200 L 230 270 L 0 270 Z" fill="#0d2340" stroke="#38bdf8" stroke-width="1.2" opacity="0.88" />
-        <path d="M 410 0 L 640 0 L 640 270 L 430 270 C 395 190 430 115 395 55 Z" fill="#0d2340" stroke="#38bdf8" stroke-width="1.2" opacity="0.88" />
-        <!-- Primary Convoy Channel -->
-        <path d="M 335 268 C 345 195 322 130 342 0" fill="none" stroke="#38bdf8" stroke-width="3.5" class="local-route-flow" />
-        <path d="M 360 268 C 370 195 348 130 366 0" fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="4 6" opacity="0.8" />
-        <!-- Chokepoint Advisory Zone -->
-        <ellipse cx="342" cy="145" rx="68" ry="44" fill="rgba(245, 158, 11, 0.14)" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="5 4" />
-        <text x="342" y="142" fill="#fde68a" font-size="11" font-family="monospace" font-weight="700" text-anchor="middle">${escapeHtml(port.code)} ZONE</text>
-        <text x="342" y="158" fill="#cbd5e1" font-size="9.5" font-family="monospace" text-anchor="middle">${escapeHtml(intel.berthWait)}</text>
-        <text x="115" y="135" fill="#7dd3fc" font-size="10" font-family="monospace" text-anchor="middle">${baseCode === "SUEZ" ? "AFRICA / EGYPT" : "CAPE PENINSULA"}</text>
-        <text x="530" y="135" fill="#7dd3fc" font-size="10" font-family="monospace" text-anchor="middle">${baseCode === "SUEZ" ? "ARABIAN PENINSULA" : "SOUTHERN OCEAN"}</text>
-      </svg>`
-    : `<svg viewBox="0 0 640 270" class="w-full h-[180px] sm:h-[220px]" role="img" aria-label="Detailed terminal blueprint for ${escapeHtml(port.name)}">
-        <!-- Deep-Water Approach Sea Basin -->
-        <rect x="0" y="0" width="275" height="270" fill="rgba(2, 132, 199, 0.16)" />
-        <path d="M 35 260 C 100 205 140 165 215 115" fill="none" stroke="#38bdf8" stroke-width="2.5" class="local-route-flow" />
-        <text x="72" y="246" fill="#7dd3fc" font-size="9.5" font-family="monospace">SEA APPROACH</text>
-        <!-- Concrete Breakwater -->
-        <path d="M 165 20 L 210 20 L 210 62" fill="none" stroke="#64748b" stroke-width="5" stroke-linecap="round" />
-        <!-- Berth & Quay Wall Zone -->
-        <rect x="235" y="24" width="110" height="222" rx="6" fill="${activeZone.id === "berth" ? "rgba(0, 102, 229, 0.34)" : "rgba(15, 23, 42, 0.85)"}" stroke="${activeZone.id === "berth" ? "#38bdf8" : "rgba(56, 189, 248, 0.45)"}" stroke-width="1.6" />
-        <text x="290" y="45" fill="#bae6fd" font-size="10" font-family="monospace" font-weight="700" text-anchor="middle">QUAY BERTHS</text>
-        ${(intel.terminals || []).slice(0, 3).map((t, i) => `
-          <rect x="247" y="${62 + i * 56}" width="86" height="40" rx="4" fill="rgba(56, 189, 248, 0.14)" stroke="rgba(125, 211, 252, 0.45)" stroke-width="1" />
-          <text x="290" y="${86 + i * 56}" fill="#e0f2fe" font-size="9.5" font-family="monospace" text-anchor="middle">${escapeHtml(t.length <= 12 ? t : t.replace(/\s*\([^)]*\)$/, "").slice(0, 12))}</text>`).join("")}
-        <!-- Docked Container Vessel -->
-        <rect x="210" y="88" width="19" height="72" rx="5" fill="#0ea5e9" stroke="#e0f2fe" stroke-width="1.4" />
-        <!-- Container Stacking Yard & VGM Weighbridge -->
-        <rect x="362" y="24" width="138" height="122" rx="6" fill="${activeZone.id === "yard" ? "rgba(0, 102, 229, 0.32)" : "rgba(15, 23, 42, 0.82)"}" stroke="${activeZone.id === "yard" ? "#38bdf8" : "rgba(148, 163, 184, 0.3)"}" stroke-width="1.5" />
-        <text x="431" y="45" fill="#e2e8f0" font-size="10" font-family="monospace" font-weight="700" text-anchor="middle">CONTAINER / VGM YARD</text>
-        ${[0, 1, 2, 3].map((r) => `<rect x="376" y="${58 + r * 20}" width="110" height="11" rx="2" fill="rgba(56, 189, 248, 0.22)" />`).join("")}
-        <!-- Customs Examination Gate -->
-        <rect x="362" y="160" width="138" height="86" rx="6" fill="${activeZone.id === "customs" ? "rgba(245, 158, 11, 0.28)" : "rgba(15, 23, 42, 0.82)"}" stroke="${activeZone.id === "customs" ? "#fbbf24" : "rgba(245, 158, 11, 0.4)"}" stroke-width="1.5" />
-        <text x="431" y="185" fill="#fde68a" font-size="10" font-family="monospace" font-weight="700" text-anchor="middle">CUSTOMS GATE</text>
-        <text x="431" y="206" fill="#cbd5e1" font-size="9" font-family="monospace" text-anchor="middle">${escapeHtml(intel.authority.slice(0, 20))}</text>
-        <!-- Inland Highway / Rail Connector -->
-        <rect x="516" y="24" width="108" height="222" rx="6" fill="${activeZone.id === "road" ? "rgba(16, 185, 129, 0.28)" : "rgba(15, 23, 42, 0.82)"}" stroke="${activeZone.id === "road" ? "#34d399" : "rgba(52, 211, 153, 0.4)"}" stroke-width="1.5" />
-        <text x="570" y="54" fill="#a7f3d0" font-size="9.5" font-family="monospace" font-weight="700" text-anchor="middle">ROAD &amp; RAIL</text>
-        <path d="M 500 202 L 570 202 L 570 76" fill="none" stroke="#34d399" stroke-width="2.5" class="local-route-flow" />
-        <text x="570" y="232" fill="#cbd5e1" font-size="9" font-family="monospace" text-anchor="middle">${hasFactoryRoad ? "FACTORY LINK" : "INLAND RAIL"}</text>
-      </svg>`;
+      ? "bg-emerald-500/25 border-emerald-400/50 text-emerald-200"
+      : "bg-amber-500/25 border-amber-400/50 text-amber-200";
+  const metricPillText = isChoke ? intel.freeDays : `${intel.freeDays} free`;
 
   return `
-    <div class="flex flex-col h-full p-3.5 sm:p-5 gap-3 text-white">
-      <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10 shrink-0">
-        <div class="flex flex-wrap items-center gap-2 min-w-0">
-          <button type="button" data-zoom-out-earth class="btn-tactile min-h-[44px] sm:min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-brand border border-white/20 text-white text-xs font-semibold shrink-0">
-            &larr; Earth View
-          </button>
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-400/45 text-sky-200 font-mono text-[10px] font-bold">${escapeHtml(port.code)}</span>
-              <span class="px-2 py-0.5 rounded border font-mono text-[10px] font-bold ${riskBadgeCls}">${escapeHtml(intel.riskLevel)} RISK</span>
-              <span class="text-[11px] text-slate-300 hidden sm:inline">${escapeHtml(intel.country)}</span>
-            </div>
-            <h3 class="font-display font-bold text-sm sm:text-base text-white truncate mt-0.5">${escapeHtml(port.name)} &mdash; Local Terminal View</h3>
+    <!-- Top Unobstructed Cinema Bar (center sky passes pointer events directly to 3D canvas) -->
+    <div class="p-2 sm:p-3 flex flex-wrap items-start justify-between gap-2 text-white">
+      <div class="local-hud-interactive flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+        <button type="button" data-zoom-out-earth class="btn-tactile min-h-[44px] sm:min-h-[34px] px-3 rounded-lg bg-slate-950/85 hover:bg-brand border border-white/20 text-white text-xs font-semibold shrink-0">
+          &larr; Earth
+        </button>
+        <div class="px-2.5 py-1 rounded-lg bg-slate-950/75 border border-white/15 min-w-0">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-400/50 text-sky-200 font-mono text-[10px] font-bold">${escapeHtml(port.code)}</span>
+            <span class="px-1.5 py-0.5 rounded border font-mono text-[10px] font-bold ${riskBadgeCls}">${escapeHtml(intel.riskLevel)} RISK</span>
+            <span class="font-mono text-[10px] text-slate-200 hidden md:inline">${escapeHtml(intel.berthWait)} &middot; ${escapeHtml(intel.dwellDays)}</span>
           </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-          ${
-            hasFactoryRoad
-              ? `<button type="button" data-open-local-place="FACTORY:${escapeHtml(port.code)}" class="btn-tactile min-h-[44px] sm:min-h-[34px] px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-600 border border-emerald-400/45 text-emerald-100 text-xs font-semibold">View Factory Road Route</button>`
-              : ""
-          }
-          ${
-            isChoke
-              ? `<button type="button" data-local-toggle-reroute="${baseCode === "SUEZ" ? "reroute" : "primary"}" class="btn-tactile min-h-[44px] sm:min-h-[34px] px-3 rounded-lg bg-amber-500/20 hover:bg-amber-600 border border-amber-400/50 text-amber-100 text-xs font-semibold">${baseCode === "SUEZ" ? "Switch to Cape Reroute (+12d)" : "Switch to Primary Suez Lane"}</button>`
-              : ""
-          }
+          <p class="font-display font-bold text-xs sm:text-sm text-white truncate mt-0.5">${escapeHtml(port.name)} &mdash; 3D ${isChoke ? "Strait" : "Terminal"} View</p>
         </div>
       </div>
 
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-3.5 flex-1 min-h-0">
-        <div class="lg:col-span-7 flex flex-col gap-2.5 min-w-0">
-          <div class="local-blueprint-grid relative rounded-xl border border-white/10 bg-slate-950/70 p-2.5 flex-1 min-h-[185px] flex flex-col justify-between overflow-hidden">
-            <div class="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
-              <span class="truncate">${escapeHtml(intel.connector)}</span>
-              <span class="text-sky-300 shrink-0">${escapeHtml(intel.authority)}</span>
-            </div>
-            ${blueprintSvg}
-          </div>
-
-          <div class="flex flex-wrap gap-1.5" role="group" aria-label="Select port zone">
-            ${zones
-              .map(
-                (z) => `
-              <button type="button" data-local-stop="${escapeHtml(z.id)}" aria-pressed="${z.id === activeZone.id}" class="local-stop-chip is-port-zone btn-tactile min-h-[44px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium">
-                ${escapeHtml(z.name.split(" (")[0])}
-              </button>`
-              )
-              .join("")}
-          </div>
+      <div class="local-hud-interactive flex flex-wrap items-center gap-1 sm:gap-1.5 shrink-0">
+        <div role="group" aria-label="3D Drone camera POV" class="inline-flex items-center p-0.5 rounded-lg bg-slate-950/85 border border-white/20">
+          <button type="button" data-local-pov="cinematic" aria-pressed="${povMode === "cinematic"}" class="local-pov-btn btn-tactile min-h-[44px] sm:min-h-[30px] px-2 sm:px-2.5 rounded-md text-[11px] font-semibold"><span class="hidden sm:inline">Drone </span>Orbit</button>
+          <button type="button" data-local-pov="landmark" aria-pressed="${povMode === "landmark"}" class="local-pov-btn btn-tactile min-h-[44px] sm:min-h-[30px] px-2 sm:px-2.5 rounded-md text-[11px] font-semibold"><span class="hidden sm:inline">Zone </span>POV</button>
+          <button type="button" data-local-pov="aerial" aria-pressed="${povMode === "aerial"}" class="local-pov-btn btn-tactile min-h-[44px] sm:min-h-[30px] px-2 sm:px-2.5 rounded-md text-[11px] font-semibold">Aerial</button>
         </div>
+        ${
+          hasFactoryRoad
+            ? `<button type="button" data-open-local-place="FACTORY:${escapeHtml(port.code)}" class="hidden sm:inline-flex btn-tactile min-h-[34px] px-2.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-600 border border-emerald-400/50 text-emerald-100 text-xs font-semibold items-center">Factory Road</button>`
+            : ""
+        }
+        ${
+          isChoke
+            ? `<button type="button" data-local-toggle-reroute="${baseCode === "SUEZ" ? "reroute" : "primary"}" class="hidden sm:inline-flex btn-tactile min-h-[34px] px-2.5 rounded-lg bg-amber-500/25 hover:bg-amber-600 border border-amber-400/50 text-amber-100 text-xs font-semibold items-center">${baseCode === "SUEZ" ? "Cape Reroute (+12d)" : "Primary Suez"}</button>`
+            : ""
+        }
+        <button type="button" data-globe-ctrl="toggle-pause" aria-pressed="${isPaused}" aria-label="Pause or resume 3D animation" class="btn-tactile min-h-[44px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg bg-slate-950/85 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">${isPaused ? "Play" : "Pause"}</button>
+        <button type="button" data-toggle-local-card aria-pressed="${cardOpen}" class="btn-tactile min-h-[44px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg bg-slate-950/85 hover:bg-brand border border-white/20 text-white text-[11px] font-semibold">${cardOpen ? "Hide" : "Intel"}</button>
+      </div>
+    </div>
 
-        <div class="lg:col-span-5 rounded-xl border border-white/12 bg-slate-950/85 p-3.5 sm:p-4 flex flex-col justify-between gap-3">
-          <div class="space-y-2.5">
-            <div class="grid grid-cols-3 gap-2 text-center">
-              <div class="p-2 rounded-lg bg-white/5 border border-white/10">
-                <span class="text-[10px] text-slate-400 block">${isChoke ? "Convoy / Wait" : "Berth Wait"}</span>
-                <span class="font-mono text-xs font-bold text-white tabular-nums">${escapeHtml(intel.berthWait)}</span>
-              </div>
-              <div class="p-2 rounded-lg bg-white/5 border border-white/10">
-                <span class="text-[10px] text-slate-400 block">${isChoke ? "ETA Delta" : "Avg Dwell"}</span>
-                <span class="font-mono text-xs font-bold text-sky-300 tabular-nums">${escapeHtml(intel.dwellDays)}</span>
-              </div>
-              <div class="p-2 rounded-lg bg-white/5 border border-white/10">
-                <span class="text-[10px] text-slate-400 block">${isChoke ? "Coverage" : "Free Days"}</span>
-                <span class="font-mono text-xs font-bold text-emerald-300 tabular-nums">${escapeHtml(intel.freeDays)}</span>
-              </div>
-            </div>
-
-            <div class="p-2.5 rounded-lg bg-sky-500/10 border border-sky-400/30 text-xs">
+    <!-- Bottom Floating Dock: Compact Collapsible Terminal Card + Interactive Zone Camera Scrubber -->
+    <div class="p-2 sm:p-3 flex flex-col sm:flex-row sm:items-end justify-between gap-2 text-white">
+      ${
+        cardOpen
+          ? `<div class="local-hud-interactive local-cinema-card rounded-xl p-2.5 sm:p-3 w-full sm:w-[335px] max-h-[210px] overflow-y-auto sm:max-h-none sm:overflow-visible space-y-1.5 shrink-0">
               <div class="flex items-center justify-between gap-2">
-                <span class="font-display font-bold text-white">${escapeHtml(activeZone.name)}</span>
+                <span class="font-display font-bold text-xs sm:text-sm text-white truncate">${escapeHtml(activeZone.name)}</span>
+                <span class="font-mono text-[10px] text-sky-300 shrink-0">${escapeHtml(metricPillText)}</span>
               </div>
-              <span class="font-mono text-[10px] text-sky-300 block mt-0.5">${escapeHtml(activeZone.metric)}</span>
-              <p class="text-slate-200 mt-1 leading-snug">${escapeHtml(activeZone.detail)}</p>
-            </div>
+              <p class="font-mono text-[10px] text-sky-200">${escapeHtml(activeZone.metric)} &middot; ${escapeHtml(intel.authority)}</p>
+              <p class="text-[11px] text-slate-200 leading-snug">${escapeHtml(activeZone.detail)}</p>
+              <p class="text-[11px] text-emerald-200 leading-snug"><strong class="font-mono text-[10px] text-emerald-300">SAVE:</strong> ${escapeHtml(intel.savingTip)}</p>
+              <div class="flex items-center gap-1.5 pt-0.5">
+                <button type="button" data-ask-ai="${escapeHtml(`What are the latest terminal congestion, customs, and demurrage-saving tips at ${port.name} (${port.code}) for our shipment?`)}" class="btn-tactile flex-1 min-h-[44px] sm:min-h-[32px] px-2.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-[11px] font-semibold">
+                  Ask AI About ${escapeHtml(port.code)}
+                </button>
+                ${
+                  !isPortsView
+                    ? `<button type="button" data-theater-mode="container" data-container-preset="vgm" class="btn-tactile min-h-[44px] sm:min-h-[32px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[11px] font-semibold">3D Box</button>`
+                    : ""
+                }
+              </div>
+            </div>`
+          : `<div></div>`
+      }
 
-            <div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-400/30 text-xs">
-              <span class="font-mono text-[10px] font-bold text-amber-300 block">LOCAL RISK &amp; COST SAVING</span>
-              <p class="text-slate-200 mt-0.5 leading-snug">${escapeHtml(intel.bottleneck)} <span class="text-emerald-300">${escapeHtml(intel.savingTip)}</span></p>
-            </div>
-          </div>
-
-          <div class="flex flex-wrap gap-2 pt-1">
-            <button type="button" data-ask-ai="${escapeHtml(`What are the latest terminal congestion, customs, and demurrage-saving tips at ${port.name} (${port.code}) for our shipment?`)}" class="btn-tactile flex-1 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold">
-              Ask AI About ${escapeHtml(port.code)}
-            </button>
-            ${
-              !isPortsView
-                ? `<button type="button" data-theater-mode="container" data-container-preset="vgm" class="btn-tactile min-h-[44px] sm:min-h-[36px] px-3 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold">3D Container</button>`
-                : ""
-            }
-          </div>
-        </div>
+      <div class="local-hud-interactive ${cardOpen ? "hidden sm:flex" : "flex"} flex-wrap sm:justify-end gap-1.5 max-w-full" role="group" aria-label="Fly 3D camera to port zone">
+        ${zones
+          .map(
+            (z) => `
+          <button type="button" data-local-stop="${escapeHtml(z.id)}" aria-pressed="${z.id === activeZone.id}" class="local-stop-chip is-port-zone btn-tactile min-h-[44px] sm:min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium">
+            ${escapeHtml(z.name.split(" (")[0])}
+          </button>`
+          )
+          .join("")}
       </div>
     </div>`;
 }
 
-function syncLocalPlaceDetailOverlay(open, placeCode = null, { selectedStopId = null } = {}) {
+function syncLocalPlaceDetailOverlay(open, placeCode = null, { selectedStopId = null, povMode = null, cardExpanded = null } = {}) {
   const root = document.getElementById("view-root");
   if (!root) return;
   const overlay = root.querySelector("#tracker-local-detail, #ports-local-detail");
   if (!overlay) return;
+  const stageViewport = overlay.closest(".three-stage-viewport");
 
   if (!open || !placeCode) {
-    state.globeDetail = { open: false, placeCode: null, selectedStopId: null };
+    state.globeDetail = { open: false, placeCode: null, selectedStopId: null, povMode: "cinematic", cardExpanded: true };
     overlay.classList.remove("is-open");
     overlay.setAttribute("aria-hidden", "true");
+    stageViewport?.classList.remove("is-local-cinema");
     if (threeScenesModule) threeScenesModule.controlActiveMaritimeGlobe("set-detail-open", false);
     return;
   }
 
   const samePlace = state.globeDetail.placeCode === placeCode;
-  if (samePlace && state.globeDetail.open && !selectedStopId && overlay.classList.contains("is-open")) {
+  if (samePlace && state.globeDetail.open && !selectedStopId && !povMode && cardExpanded === null && overlay.classList.contains("is-open")) {
     return;
   }
+  const defaultCardOpen = typeof window !== "undefined" ? window.innerWidth >= 640 : true;
   state.globeDetail = {
     open: true,
     placeCode,
     selectedStopId: selectedStopId || (samePlace ? state.globeDetail.selectedStopId : null),
+    povMode: povMode || (samePlace ? state.globeDetail.povMode || "cinematic" : "cinematic"),
+    cardExpanded: cardExpanded !== null ? Boolean(cardExpanded) : samePlace ? state.globeDetail.cardExpanded : defaultCardOpen,
   };
   overlay.innerHTML = renderLocalPlaceDetailHtml(placeCode);
   overlay.classList.add("is-open");
   overlay.setAttribute("aria-hidden", "false");
+  stageViewport?.classList.add("is-local-cinema");
   bindSharedActionHandlers(overlay);
-  if (threeScenesModule) threeScenesModule.controlActiveMaritimeGlobe("set-detail-open", true);
+  if (threeScenesModule) {
+    threeScenesModule.controlActiveMaritimeGlobe("set-detail-open", { open: true, placeCode });
+  }
 }
 
 function renderTrackerTheaterViewportHtml(activeShp, activeStage, stageIdx, insights, c, plGrossKg, blGrossKg, weightDeltaKg) {
@@ -3498,8 +3373,8 @@ function renderTrackerTheaterViewportHtml(activeShp, activeStage, stageIdx, insi
     const activeOriginCode = activeShp?.origin_code || c.originCode || "INNSA";
     const defaultLocalCode = stageIdx <= 1 ? `FACTORY:${activeOriginCode}` : stageIdx <= 3 ? activeOriginCode : stageIdx === 4 ? (state.globeRouteMode === "reroute" ? "CAPE" : "SUEZ") : (activeShp?.dest_code || c.destCode || "NLRTM");
     return `
-      <div id="tracker-globe-canvas" tabindex="0" role="region" aria-label="Interactive 3D orbital maritime fleet and corridor globe. Drag, scroll to zoom into local map, or use arrow keys to rotate." class="w-full h-full"></div>
-      <div class="pointer-events-none absolute top-3 left-2.5 sm:left-3 flex flex-wrap items-center gap-1.5 max-w-[96px] sm:max-w-[58%]">
+      <div id="tracker-globe-canvas" tabindex="0" role="region" aria-label="Interactive 3D orbital maritime fleet and corridor globe. Drag, scroll to zoom into local 3D view, or use arrow keys to rotate." class="w-full h-full"></div>
+      <div class="globe-only-hud pointer-events-none absolute top-3 left-2.5 sm:left-3 flex flex-wrap items-center gap-1.5 max-w-[96px] sm:max-w-[58%]">
         <span id="tracker-hud-stage" class="px-1.5 sm:px-2.5 py-1 rounded-full bg-slate-950/90 border border-sky-400/40 text-[10px] sm:text-[11px] font-mono font-semibold text-white truncate max-w-full">
           ${activeStage.stageNum}. ${escapeHtml(FLEET_STAGE_SHORT[stageIdx])}
         </span>
@@ -3509,21 +3384,21 @@ function renderTrackerTheaterViewportHtml(activeShp, activeStage, stageIdx, insi
           ${insights.readinessPct}% Ready
         </span>
       </div>
-      <div class="absolute top-2.5 right-2.5 flex items-center gap-1">
-        <button type="button" data-open-local-place="${escapeHtml(defaultLocalCode)}" id="tracker-local-map-btn" aria-label="Zoom into detailed local road and terminal map" class="hidden sm:inline-flex btn-tactile min-h-[36px] px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-600 border border-emerald-400/45 text-emerald-100 font-mono text-[11px] font-semibold items-center">Local Map</button>
+      <div class="globe-only-hud absolute top-2.5 right-2.5 flex items-center gap-1">
+        <button type="button" data-open-local-place="${escapeHtml(defaultLocalCode)}" id="tracker-local-map-btn" aria-label="Zoom into cinematic 3D local drone view" class="inline-flex btn-tactile min-h-[44px] sm:min-h-[36px] px-2 sm:px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-600 border border-emerald-400/45 text-emerald-100 font-mono text-[11px] font-semibold items-center"><span class="sm:hidden">3D</span><span class="hidden sm:inline">3D Local View</span></button>
         <button type="button" data-globe-ctrl="toggle-pause" aria-pressed="false" aria-label="Pause or resume rotation" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2 rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Pause</button>
         <button type="button" data-globe-ctrl="zoom-in" aria-label="Zoom in" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">+</button>
         <button type="button" data-globe-ctrl="zoom-out" aria-label="Zoom out" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-sm font-bold">&minus;</button>
-        <button type="button" data-globe-ctrl="reset" class="btn-tactile min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] px-2.5 rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Reset</button>
+        <button type="button" data-globe-ctrl="reset" class="hidden sm:inline-flex items-center justify-center btn-tactile min-h-[36px] px-2.5 rounded-lg bg-slate-950/90 hover:bg-brand border border-white/20 text-white font-mono text-[11px] font-semibold">Reset</button>
       </div>
-      <div class="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      <div class="globe-only-hud pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div class="flex flex-wrap items-center gap-3 px-3 py-1.5 rounded-lg bg-slate-950/85 border border-white/10">
           <span class="inline-flex items-center gap-1.5 text-emerald-300"><span class="w-2.5 h-0.5 rounded bg-emerald-400"></span>Factory Road</span>
           <span class="inline-flex items-center gap-1.5 text-sky-200"><span class="w-2.5 h-0.5 rounded bg-sky-400"></span>Sea Lane</span>
           <span class="inline-flex items-center gap-1.5 text-amber-200"><span class="w-2.5 h-0.5 rounded bg-amber-400"></span>Cape Reroute</span>
         </div>
         <span class="hidden sm:inline-block px-3 py-1.5 rounded-lg bg-slate-950/85 border border-white/10 text-slate-300 font-mono text-[10px]">
-          Scroll in or click Factory / Port pin for Local Tactical Map
+          Click Factory / Port pin or scroll in for 3D Drone View
         </span>
       </div>
       <div id="tracker-local-detail" class="local-map-overlay" aria-hidden="true"></div>`;
@@ -4629,7 +4504,7 @@ function viewPorts() {
               <div id="ports-globe-canvas" tabindex="0" role="region" aria-label="Interactive 3D orbital maritime trade corridor globe. Use pointer drag or arrow keys to rotate." class="w-full h-full"></div>
 
               <!-- Top-Left Active Corridor HUD (Strict Mobile Anti-Overlap Width) -->
-              <div class="pointer-events-none absolute top-3 left-2.5 sm:left-3 flex flex-wrap items-center gap-1.5 max-w-[96px] sm:max-w-[58%]">
+              <div class="globe-only-hud pointer-events-none absolute top-3 left-2.5 sm:left-3 flex flex-wrap items-center gap-1.5 max-w-[96px] sm:max-w-[58%]">
                 <span id="globe-corridor-pill" class="px-1.5 sm:px-2.5 py-1 rounded-full bg-slate-950/90 border border-sky-400/40 text-[10px] sm:text-[11px] font-mono font-semibold text-white truncate max-w-full">
                   ${escapeHtml(cor.origin)}&rarr;${escapeHtml(cor.dest)}
                 </span>
@@ -4641,7 +4516,7 @@ function viewPorts() {
               </div>
 
               <!-- Top-Right Tactile Camera Controls (>=44px mobile touch targets) -->
-              <div class="absolute top-2.5 right-2.5 flex items-center gap-1">
+              <div class="globe-only-hud absolute top-2.5 right-2.5 flex items-center gap-1">
                 <button type="button" data-toggle-fleet-overlay aria-pressed="${state.globeShowFleet}" class="hidden sm:inline-flex btn-tactile min-h-[36px] px-2.5 rounded-lg border text-[11px] font-mono font-semibold items-center ${
                   state.globeShowFleet ? "bg-sky-500/20 border-sky-400/50 text-sky-200" : "bg-slate-950/90 border-white/20 text-slate-300"
                 }">Fleet (${allFleet.length})</button>
@@ -4653,14 +4528,14 @@ function viewPorts() {
               </div>
 
               <!-- Bottom Legend Bar -->
-              <div class="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div class="globe-only-hud pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <div class="flex flex-wrap items-center gap-3 px-2.5 py-1.5 rounded-lg bg-slate-950/85 border border-white/10">
                   <span class="inline-flex items-center gap-1.5 text-emerald-300"><span class="w-2.5 h-0.5 rounded bg-emerald-400"></span>Factory Road</span>
                   <span class="inline-flex items-center gap-1.5 text-sky-200"><span class="w-2.5 h-0.5 rounded bg-sky-400"></span>Primary Lane</span>
                   <span class="inline-flex items-center gap-1.5 text-amber-200"><span class="w-2.5 h-0.5 rounded bg-amber-400"></span>Cape Reroute</span>
                 </div>
                 <span class="hidden sm:inline-block px-2.5 py-1 rounded-lg bg-slate-950/85 border border-white/10 text-slate-300 font-mono text-[10px]">
-                  Scroll in or click any Factory / Port pin for Detailed View
+                  Click Factory / Port pin or scroll in for 3D Drone View
                 </span>
               </div>
               <div id="ports-local-detail" class="local-map-overlay" aria-hidden="true"></div>
@@ -5920,7 +5795,8 @@ function switchTrackerTheaterModeInPlace(root, nextModeRaw, presetRaw = null, { 
   if (!ctx) return;
 
   state.trackerTheaterMode = nextMode;
-  state.globeDetail = { open: false, placeCode: null, selectedStopId: null };
+  state.globeDetail = { open: false, placeCode: null, selectedStopId: null, povMode: "cinematic", cardExpanded: true };
+  viewport.classList.remove("is-local-cinema");
   teardownThreeScenesIfLoaded();
 
   theaterEl.querySelectorAll("[data-theater-mode]").forEach((b) => {
@@ -5991,6 +5867,14 @@ async function mountActiveThreeScenes(root) {
       },
       onZoomDetailChange: ({ open, placeCode }) => {
         syncLocalPlaceDetailOverlay(open, placeCode);
+      },
+      onSelectLocalLandmark: (landmarkId) => {
+        if (state.globeDetail.open && state.globeDetail.placeCode) {
+          syncLocalPlaceDetailOverlay(true, state.globeDetail.placeCode, {
+            selectedStopId: landmarkId,
+            povMode: "landmark",
+          });
+        }
       },
       onSelectPort: (port) => {
         const viewRoot = document.getElementById("view-root");
@@ -6332,6 +6216,9 @@ function bindSharedActionHandlers(scope) {
     onOnce(btn, "click", () => {
       const idx = Math.max(0, Math.min(6, Number(btn.dataset.theaterStage || 0)));
       state.trackerStage = idx;
+      if (state.globeDetail.open) {
+        syncLocalPlaceDetailOverlay(false);
+      }
       const viewRoot = getViewRoot();
       if (viewRoot && viewRoot.querySelector("#tracker-command-theater")) {
         syncTrackerUiInPlace(viewRoot, {
@@ -6395,8 +6282,10 @@ function bindSharedActionHandlers(scope) {
       const action = btn.dataset.globeCtrl;
       const res = threeScenesModule.controlActiveMaritimeGlobe(action);
       if (action === "toggle-pause" && typeof res === "boolean") {
-        btn.setAttribute("aria-pressed", String(res));
-        btn.textContent = res ? "Play" : "Pause";
+        document.querySelectorAll('[data-globe-ctrl="toggle-pause"]').forEach((pb) => {
+          pb.setAttribute("aria-pressed", String(res));
+          pb.textContent = res ? "Play" : "Pause";
+        });
       }
     });
   });
@@ -6417,7 +6306,24 @@ function bindSharedActionHandlers(scope) {
     onOnce(btn, "click", () => {
       const stopId = btn.dataset.localStop;
       if (!stopId || !state.globeDetail.placeCode) return;
-      syncLocalPlaceDetailOverlay(true, state.globeDetail.placeCode, { selectedStopId: stopId });
+      if (threeScenesModule) threeScenesModule.controlActiveMaritimeGlobe("local-focus", stopId);
+      syncLocalPlaceDetailOverlay(true, state.globeDetail.placeCode, { selectedStopId: stopId, povMode: "landmark" });
+    });
+  });
+
+  scope.querySelectorAll("[data-local-pov]").forEach((btn) => {
+    onOnce(btn, "click", () => {
+      const povMode = btn.dataset.localPov || "cinematic";
+      if (!state.globeDetail.placeCode) return;
+      if (threeScenesModule) threeScenesModule.controlActiveMaritimeGlobe("local-pov", povMode);
+      syncLocalPlaceDetailOverlay(true, state.globeDetail.placeCode, { povMode });
+    });
+  });
+
+  scope.querySelectorAll("[data-toggle-local-card]").forEach((btn) => {
+    onOnce(btn, "click", () => {
+      if (!state.globeDetail.placeCode) return;
+      syncLocalPlaceDetailOverlay(true, state.globeDetail.placeCode, { cardExpanded: !state.globeDetail.cardExpanded });
     });
   });
 
@@ -6450,20 +6356,6 @@ function bindSharedActionHandlers(scope) {
       }
       showToast(nextMode === "reroute" ? "Switched corridor to Cape of Good Hope (+12d)." : "Switched corridor to Primary Suez lane.", "info");
     });
-  });
-
-  scope.querySelectorAll(".local-map-overlay").forEach((ov) => {
-    onOnce(ov, "wheel", (e) => {
-      const fitsWithoutScroll = ov.scrollHeight <= ov.clientHeight + 4;
-      if (e.deltaY > 24 && (fitsWithoutScroll || e.ctrlKey)) {
-        e.preventDefault();
-        if (threeScenesModule) {
-          threeScenesModule.controlActiveMaritimeGlobe("zoom-out-earth");
-        } else {
-          syncLocalPlaceDetailOverlay(false);
-        }
-      }
-    }, "wheel");
   });
 
   scope.querySelectorAll("[data-container-mode]").forEach((btn) => {

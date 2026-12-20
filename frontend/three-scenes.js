@@ -13,7 +13,8 @@
  */
 
 import * as THREE from "/vendor/three.module.min.js";
-import { FACTORY_ROAD_ROUTES, MARITIME_PORTS, resolveActiveCorridor } from "/corridors.js?v=20261220";
+import { FACTORY_ROAD_ROUTES, MARITIME_PORTS, resolveActiveCorridor } from "/corridors.js?v=20261220d";
+import { createLocalDioramaController } from "/local-diorama.js?v=20261220d";
 
 // ---------------------------------------------------------------------------
 // Shared Lifecycle Registry & Persistent Camera State
@@ -468,6 +469,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   const onSelectPort = typeof options.onSelectPort === "function" ? options.onSelectPort : null;
   const onSelectShipment = typeof options.onSelectShipment === "function" ? options.onSelectShipment : null;
   const onZoomDetailChange = typeof options.onZoomDetailChange === "function" ? options.onZoomDetailChange : null;
+  const onSelectLocalLandmark = typeof options.onSelectLocalLandmark === "function" ? options.onSelectLocalLandmark : null;
 
   let activeCorridor = resolveActiveCorridor(originStr, destStr);
   containerEl.textContent = "";
@@ -711,6 +713,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   let cameraLocked = false;
   let focusedPlaceCode = null;
   let detailOverlayOpen = false;
+  let localDiorama = null;
   let pointerInside = false;
   let disposed = false;
   let rafId = 0;
@@ -756,6 +759,54 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     return bestCode;
   }
 
+  function hideGlobePills() {
+    for (const pm of pinMeta) {
+      pm.pill.classList.add("is-hidden");
+      pm.pill.setAttribute("aria-hidden", "true");
+      pm.pill.tabIndex = -1;
+    }
+    factoryPill.classList.add("is-hidden");
+    factoryPill.setAttribute("aria-hidden", "true");
+    factoryPill.tabIndex = -1;
+  }
+
+  function activateLocalDiorama(placeCode) {
+    if (!placeCode || disposed) return;
+    if (localDiorama && localDiorama.placeCode === placeCode) {
+      detailOverlayOpen = true;
+      hideGlobePills();
+      requestSingleRender();
+      return;
+    }
+    if (localDiorama) {
+      localDiorama.dispose();
+      localDiorama = null;
+    }
+    detailOverlayOpen = true;
+    hideGlobePills();
+    localDiorama = createLocalDioramaController({
+      placeCode,
+      labelLayer,
+      reducedMotion: reduced,
+      onSelectLandmark: (landmarkId) => {
+        if (onSelectLocalLandmark) onSelectLocalLandmark(landmarkId);
+      },
+      onRequestExitToEarth: () => {
+        if (handle) handle.zoomOutToEarth();
+      },
+    });
+    requestSingleRender();
+  }
+
+  function deactivateLocalDiorama() {
+    detailOverlayOpen = false;
+    if (localDiorama) {
+      localDiorama.dispose();
+      localDiorama = null;
+    }
+    requestSingleRender();
+  }
+
   function focusPlaceInternal(placeCode, { openDetail = true } = {}) {
     cameraLocked = true;
     focusedPlaceCode = placeCode;
@@ -764,7 +815,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     camState.targetLon = coords.lon;
     camState.targetDist = openDetail ? 1.72 : 2.15;
     if (openDetail) {
-      detailOverlayOpen = true;
+      activateLocalDiorama(placeCode);
       if (onZoomDetailChange) {
         onZoomDetailChange({ open: true, placeCode, reason: "click" });
       }
@@ -1025,7 +1076,11 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   const sortedPins = [...pinMeta];
 
   function renderFrame(now, dt) {
-    // Zero GPU burn while Local Tactical Map Detail Overlay covers the viewport
+    // Render realistic golden-hour 3D Local Digital Twin inside the SAME single WebGL canvas
+    if (detailOverlayOpen && localDiorama) {
+      localDiorama.render(renderer, now, dt, viewW, viewH, autoPaused);
+      return;
+    }
     if (detailOverlayOpen) return;
 
     const focusInside = containerEl.contains(document.activeElement);
@@ -1170,6 +1225,11 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     lastX = e.clientX;
     lastY = e.clientY;
     dragDistance += Math.hypot(dx, dy);
+    if (detailOverlayOpen && localDiorama) {
+      localDiorama.orbitBy(dx, dy);
+      requestSingleRender();
+      return;
+    }
     if (dragDistance > 4) cameraLocked = true;
     camState.targetLon = ((camState.targetLon - dx * 0.34 + 540) % 360) - 180;
     camState.targetLat = THREE.MathUtils.clamp(camState.targetLat + dy * 0.28, -68, 72);
@@ -1178,6 +1238,11 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
 
   const onWheel = (e) => {
     e.preventDefault();
+    if (detailOverlayOpen && localDiorama) {
+      localDiorama.zoomBy(e.deltaY > 0 ? 4.2 : -4.2);
+      requestSingleRender();
+      return;
+    }
     cameraLocked = true;
     const delta = e.deltaY > 0 ? 0.26 : -0.26;
     const nextDist = THREE.MathUtils.clamp(camState.targetDist + delta, 1.58, 4.2);
@@ -1203,6 +1268,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
 
   const onPointerUp = (e) => {
     if (!endDrag(e)) return;
+    if (detailOverlayOpen) return;
     if (dragDistance < 6) {
       const rect = renderer.domElement.getBoundingClientRect();
       pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1248,6 +1314,13 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   const onPointerLeave = () => { pointerInside = false; };
 
   const onKeyDown = (e) => {
+    if (detailOverlayOpen && localDiorama) {
+      if (e.key === "ArrowLeft") { e.preventDefault(); localDiorama.orbitBy(36, 0); requestSingleRender(); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); localDiorama.orbitBy(-36, 0); requestSingleRender(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); localDiorama.orbitBy(0, 24); requestSingleRender(); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); localDiorama.orbitBy(0, -24); requestSingleRender(); }
+      return;
+    }
     const step = 10;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
@@ -1285,6 +1358,10 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     containerEl.removeEventListener("pointerenter", onPointerEnter);
     containerEl.removeEventListener("pointerleave", onPointerLeave);
     containerEl.removeEventListener("keydown", onKeyDown);
+    if (localDiorama) {
+      localDiorama.dispose();
+      localDiorama = null;
+    }
     disposeObject3D(scene, hoistedRouteGeos, hoistedRouteMats);
     for (const g of hoistedRouteGeos) g.dispose();
     const seenM = new Set();
@@ -1304,6 +1381,9 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
 
   const onContextLost = (e) => {
     e.preventDefault();
+    if (detailOverlayOpen && onZoomDetailChange) {
+      onZoomDetailChange({ open: false, placeCode: null, reason: "context-lost" });
+    }
     teardownGlobe(true);
     renderGlobeFallback(containerEl, activeCorridor, routeMode, "Graphics context paused by browser.");
   };
@@ -1391,7 +1471,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       focusPlaceInternal(placeCode, opts);
     },
     zoomOutToEarth() {
-      detailOverlayOpen = false;
+      deactivateLocalDiorama();
       focusedPlaceCode = null;
       cameraLocked = false;
       const f = getTargetFocus(activeCorridor, routeMode, null);
@@ -1401,9 +1481,27 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       if (onZoomDetailChange) onZoomDetailChange({ open: false, placeCode: null, reason: "zoom-out" });
       requestSingleRender();
     },
-    setDetailOverlayOpen(isOpen) {
-      detailOverlayOpen = Boolean(isOpen);
-      if (!detailOverlayOpen) requestSingleRender();
+    setDetailOverlayOpen(isOpen, placeCode = null) {
+      if (isOpen && placeCode) {
+        activateLocalDiorama(placeCode);
+      } else if (!isOpen) {
+        deactivateLocalDiorama();
+      } else {
+        detailOverlayOpen = Boolean(isOpen);
+        if (!detailOverlayOpen) requestSingleRender();
+      }
+    },
+    focusLocalLandmark(landmarkId) {
+      if (localDiorama) {
+        localDiorama.focusLandmark(landmarkId);
+        requestSingleRender();
+      }
+    },
+    setLocalPov(povMode) {
+      if (localDiorama) {
+        localDiorama.setPovMode(povMode);
+        requestSingleRender();
+      }
     },
     setShowAllFleet(val) {
       showAllFleet = Boolean(val);
@@ -1411,6 +1509,11 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       requestSingleRender();
     },
     zoom(delta) {
+      if (detailOverlayOpen && localDiorama) {
+        localDiorama.zoomBy(delta * 14);
+        requestSingleRender();
+        return;
+      }
       cameraLocked = true;
       const nextDist = THREE.MathUtils.clamp(camState.targetDist + delta, 1.58, 4.2);
       camState.targetDist = nextDist;
@@ -1419,15 +1522,10 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
         focusPlaceInternal(nearest, { openDetail: true });
         return;
       }
-      if (delta > 0 && detailOverlayOpen) {
-        detailOverlayOpen = false;
-        camState.targetDist = 2.45;
-        if (onZoomDetailChange) onZoomDetailChange({ open: false, placeCode: null, reason: "zoom-out" });
-      }
       requestSingleRender();
     },
     resetView() {
-      detailOverlayOpen = false;
+      deactivateLocalDiorama();
       focusedPlaceCode = null;
       cameraLocked = false;
       focusStageIdx = null;
@@ -1476,7 +1574,12 @@ export function controlActiveMaritimeGlobe(action, payload) {
   else if (action === "focus-stage") activeGlobeHandle.focusStage(payload);
   else if (action === "focus-place") activeGlobeHandle.focusPlace(payload?.code ?? payload, payload?.opts || {});
   else if (action === "zoom-out-earth") activeGlobeHandle.zoomOutToEarth();
-  else if (action === "set-detail-open") activeGlobeHandle.setDetailOverlayOpen(payload);
+  else if (action === "set-detail-open") {
+    if (payload && typeof payload === "object") activeGlobeHandle.setDetailOverlayOpen(payload.open, payload.placeCode);
+    else activeGlobeHandle.setDetailOverlayOpen(payload);
+  }
+  else if (action === "local-focus") activeGlobeHandle.focusLocalLandmark(payload);
+  else if (action === "local-pov") activeGlobeHandle.setLocalPov(payload);
   else if (action === "toggle-fleet") activeGlobeHandle.setShowAllFleet(payload);
   return null;
 }
