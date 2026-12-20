@@ -7,7 +7,7 @@ Feature overview & use cases:
   that strip inline PDF/base64 payloads and redact API keys/tokens before emission.
 - Resilient `call_gemini_interaction_with_retry` wrapper around the official `google-genai`
   Interactions API with bounded exponential backoff on HTTP 429/503 transient errors and
-  automatic model fallback (`gemini-4-neon` -> `gemini-4-hydrogen` -> `gemini-3.5-flash-lite`)
+  automatic model fallback (`gemini-4-helium` -> `gemini-4-hydrogen` -> `gemini-3.5-flash-lite`)
   so live demos and production audits stay reliable under model load spikes.
 """
 
@@ -32,7 +32,7 @@ load_dotenv(BASE_DIR / ".env", override=False)
 # ---------------------------------------------------------------------------
 
 SERVICE_NAME = "clearport-ai"
-DEFAULT_GEMINI_MODEL = "gemini-4-neon"
+DEFAULT_GEMINI_MODEL = "gemini-4-helium"
 DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-4-hydrogen", "gemini-3.5-flash-lite")
 
 MAX_PDF_SIZE_MB = 10
@@ -101,7 +101,7 @@ def is_mock_fallback_enabled() -> bool:
 
 
 def get_configured_model() -> str:
-    """Return the active primary Gemini model ID from env, defaulting to gemini-4-neon."""
+    """Return the active primary Gemini model ID from env, defaulting to gemini-4-helium."""
     raw = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
     if not raw:
         return DEFAULT_GEMINI_MODEL

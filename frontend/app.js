@@ -169,7 +169,7 @@ const state = {
   devTab: INITIAL_ROUTE === "/documents" ? "documents" : INITIAL_ROUTE === "/api-console" ? "api" : "rules", // rules | documents | api
   health: {
     status: "loading",
-    model: "gemini-4-neon",
+    model: "gemini-4-helium",
     fallback_models: [],
     gemini_configured: false,
     max_pdf_size_mb: 10,

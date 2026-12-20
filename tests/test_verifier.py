@@ -535,7 +535,7 @@ def test_non_trade_pdf_upload_returns_friendly_422(monkeypatch: pytest.MonkeyPat
 
     def _fake_non_trade_interaction(**_kwargs: object) -> tuple[object, str, bool]:
         payload = '{"is_trade_document_bundle": false, "non_trade_reason": "Resume / CV document"}'
-        return SimpleNamespace(status="completed", output_text=payload), "gemini-4-neon", False
+        return SimpleNamespace(status="completed", output_text=payload), "gemini-4-helium", False
 
     monkeypatch.setattr(ext_mod, "call_gemini_interaction_with_retry", _fake_non_trade_interaction)
     client = TestClient(app)
@@ -613,7 +613,7 @@ def test_deterministic_demurrage_incoterm_insurance_and_log_sanitization() -> No
             "embedded_aq": f"Auth failure for {fake_aq} in header",
             "bearer_err": "Authorization failed: Bearer sk-test0000000000",
             "pdf_blob": "JVBERi0xLjQKMSAwIG9iaiA8PCAvVHlwZSAvQ2F0YWxvZyA+Pg==",
-            "safe_model": "gemini-4-neon",
+            "safe_model": "gemini-4-helium",
         }
     )
     assert sanitized["api_key"] == "<REDACTED>"
@@ -622,7 +622,7 @@ def test_deterministic_demurrage_incoterm_insurance_and_log_sanitization() -> No
     assert "FakeTestKey" not in sanitized["embedded_aq"]
     assert "sk-test" not in sanitized["bearer_err"]
     assert "JVBERi0" not in sanitized["pdf_blob"]
-    assert sanitized["safe_model"] == "gemini-4-neon"
+    assert sanitized["safe_model"] == "gemini-4-helium"
 
 
 def test_grounding_url_xss_guard_cap_pdf_pagination_inline_sample_and_503_fallback(
@@ -687,7 +687,7 @@ def test_grounding_url_xss_guard_cap_pdf_pagination_inline_sample_and_503_fallba
     import backend.config as cfg_mod
 
     monkeypatch.setenv("GEMINI_API_KEY", "test-key-for-unit-test")
-    monkeypatch.setenv("GEMINI_MODEL", "gemini-4-neon")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-4-helium")
     monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "gemini-4-hydrogen")
     monkeypatch.setattr(cfg_mod, "GEMINI_MAX_RETRIES", 1)
     monkeypatch.setattr(cfg_mod, "GEMINI_RETRY_BACKOFF_SECONDS", 0.01)
@@ -698,7 +698,7 @@ def test_grounding_url_xss_guard_cap_pdf_pagination_inline_sample_and_503_fallba
         def create(self, **kwargs: object) -> object:
             model = str(kwargs["model"])
             called_models.append(model)
-            if model == "gemini-4-neon":
+            if model == "gemini-4-helium":
                 raise RuntimeError("503 Service Unavailable: model overloaded")
             return SimpleNamespace(status="completed", output_text='{"ok": true}')
 
@@ -720,7 +720,7 @@ def test_grounding_url_xss_guard_cap_pdf_pagination_inline_sample_and_503_fallba
     assert inter.output_text == '{"ok": true}'
     assert used_model == "gemini-4-hydrogen"
     assert fell_back is True
-    assert called_models == ["gemini-4-neon", "gemini-4-neon", "gemini-4-hydrogen"]
+    assert called_models == ["gemini-4-helium", "gemini-4-helium", "gemini-4-hydrogen"]
 
 
 def test_sqlite_auth_register_login_profile_workspace_and_idor_guard(
@@ -1219,7 +1219,7 @@ def test_copilot_multimodal_upload_magic_bytes_offline_and_live_envelope(
                 ),
                 steps=[],
             ),
-            "gemini-4-neon",
+            "gemini-4-helium",
             False,
         )
 

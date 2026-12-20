@@ -13,7 +13,7 @@ Pure LLM wrappers hallucinate banking arithmetic, tolerance boundaries, and cale
 
 1. **Layer 1 — Multimodal Extraction, Live Search Grounding & AI Copilot (`backend/config.py`, `backend/extractor.py`, `backend/trade_intel.py`, `backend/copilot.py`):**
    - Official `google-genai` Python SDK (**Interactions API**, `store=False` for zero banking-document retention).
-   - Configured via `GEMINI_MODEL` (running **`gemini-4-neon`** in production with automatic exponential backoff + lower-cost tier fallback chain: **`gemini-4-hydrogen` → `gemini-3.5-flash-lite`** — self-hosters can swap to `gemini-4-hydrogen` via a single env var for lower per-audit cost with zero code changes).
+   - Configured via `GEMINI_MODEL` (running **`gemini-4-helium`** in production for fast, cost-efficient multimodal extraction and live search grounding, with automatic exponential backoff + fallback chain: **`gemini-4-hydrogen` → `gemini-3.5-flash-lite`**).
    - **Non-Trade PDF Guard (`HTTP 422`):** Uploading a resume, blank document, or unrelated PDF returns a clear friendly rejection instead of invented fields or a 500 traceback.
    - **Live Google Search Grounding** (`tools=[{"type": "google_search"}]`) retrieves real-time port congestion, Red Sea / Suez Canal advisories, backup port options, and 8-digit ITC-HS market/tariff/RoDTEP rules with HTTP(S)-validated citations.
 2. **Layer 2 — Deterministic Verification & Cost Engine (`backend/verifier.py`, `backend/report_pdf.py`):**
@@ -85,7 +85,7 @@ python -m venv .venv
 pip install -r requirements.txt
 Copy-Item .env.example .env
 # Edit .env and set GEMINI_API_KEY=<your_key>
-# Optional cost tuning: set GEMINI_MODEL=gemini-4-hydrogen (default: gemini-4-neon)
+# Optional model override (default: gemini-4-helium)
 
 # Generate the 4 sample Pune export PDFs
 python sample_data/generate_samples.py

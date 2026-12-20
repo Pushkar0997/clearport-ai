@@ -43,7 +43,7 @@ if (Test-Path $dotenvPath) {
     }
 }
 
-if (-not $GeminiModel) { $GeminiModel = "gemini-4-neon" }
+if (-not $GeminiModel) { $GeminiModel = "gemini-4-helium" }
 
 if (-not $ProjectId) {
     $ProjectId = (gcloud config get-value project 2>$null).Trim()

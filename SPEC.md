@@ -16,7 +16,7 @@ Pure LLM document wrappers hallucinate banking arithmetic, miss calendar-day UCP
                          ▼
   ┌────────────────────────────────────────────────────────┐
   │ LAYER 1 — Multimodal Extraction & Search (google-genai)│
-  │ Model: gemini-4-neon (fallback: hydrogen, 3.5-flash)   │
+  │ Model: gemini-4-helium (fallback: hydrogen, 3.5-flash) │
   │ • Classifies 1-6 PDFs into strict Pydantic JSON        │
   │ • HTTP 422 Non-Trade PDF Guard · store=False privacy   │
   │ • Google Search grounding for live route & HS intel    │
@@ -40,7 +40,7 @@ Pure LLM document wrappers hallucinate banking arithmetic, miss calendar-day UCP
 ```
 
 ### Model Note (Gemini 4 Upgrade & Resilience)
-Legacy `gemini-2.5-*` models are deprecated. ClearPort AI defaults to **`gemini-4-neon`** via the official `google-genai >= 3.8.0` **Interactions API** (`client.interactions.create`) with native inline PDF document blocks, JSON Schema `response_format`, live Google Search grounding (`tools=[{"type": "google_search"}]`), and centralized exponential backoff retry + fallback (`gemini-4-neon` → `gemini-4-hydrogen` → `gemini-3.5-flash-lite`) in `backend/config.py`.
+Legacy `gemini-2.5-*` models are deprecated. ClearPort AI defaults to **`gemini-4-helium`** via the official `google-genai >= 3.8.0` **Interactions API** (`client.interactions.create`) with native inline PDF document blocks, JSON Schema `response_format`, live Google Search grounding (`tools=[{"type": "google_search"}]`), and centralized exponential backoff retry + fallback (`gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.5-flash-lite`) in `backend/config.py`.
 
 ---
 

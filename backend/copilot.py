@@ -4,7 +4,7 @@ Feature overview & use cases:
 - Lets exporters, importers, customs brokers (CHAs), and freight forwarders ask plain-English
   questions (via typing or browser voice input) about their active shipment, Letter of Credit
   discrepancies, UCP 600 / ISBP 821 rules, port delays, Incoterms 2020, and cost savings.
-- Uses `call_gemini_interaction_with_retry` (`gemini-4-neon` with automatic retry/fallback and
+- Uses `call_gemini_interaction_with_retry` (`gemini-4-helium` with automatic retry/fallback and
   `store=False`) plus strict JSON output so the frontend renders safe allowlisted in-app action
   buttons and tappable follow-up questions alongside optional verified HTTP(S) web sources.
 - Provides a deterministic shipment-aware fallback when `GEMINI_API_KEY` is unset so local
