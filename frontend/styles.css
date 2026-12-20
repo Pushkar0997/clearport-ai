@@ -575,6 +575,81 @@ progress.pipeline-progress:indeterminate {
   }
 }
 
+/* Dedicated Factory Pin on 3D Globe */
+.three-port-pill.is-factory {
+  background: rgba(6, 78, 59, 0.94);
+  border-color: rgba(52, 211, 153, 0.8);
+  color: #ecfdf5;
+  box-shadow: 0 2px 10px rgba(4, 120, 87, 0.35);
+}
+
+/* Google Maps-Style Seamless Zoom-In Local Tactical Map Overlay (GPU-composited only) */
+.local-map-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(circle at 22% 22%, rgba(14, 165, 233, 0.14) 0%, transparent 56%),
+    linear-gradient(180deg, #061428 0%, #040d1a 100%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: scale(1.035);
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 220ms var(--ease-out),
+    visibility 0s linear 220ms;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.local-map-overlay.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: scale(1);
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 220ms var(--ease-out),
+    visibility 0s linear 0s;
+}
+.local-blueprint-grid {
+  background-image:
+    linear-gradient(rgba(56, 189, 248, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.06) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+.local-stop-chip {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(6, 21, 41, 0.82);
+  color: #cbd5e1;
+  transition:
+    border-color 140ms var(--ease-out),
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+.local-stop-chip[aria-pressed="true"] {
+  border-color: rgba(52, 211, 153, 0.9);
+  background: rgba(6, 78, 59, 0.55);
+  color: #ffffff;
+}
+.local-stop-chip.is-port-zone[aria-pressed="true"] {
+  border-color: rgba(56, 189, 248, 0.9);
+  background: rgba(0, 102, 229, 0.32);
+  color: #ffffff;
+}
+@keyframes routeDashFlow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+.local-route-flow {
+  stroke-dasharray: 8 6;
+  animation: routeDashFlow 1.8s linear infinite;
+}
+
 /* Dropzone */
 .dropzone {
   transition:

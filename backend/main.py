@@ -334,6 +334,9 @@ def _compute_sample_digests() -> list[DocumentDigest]:
     return digests
 
 
+NO_CACHE_HEADERS = {"Cache-Control": "no-cache, must-revalidate"}
+
+
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/tracker", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/workbench", response_class=HTMLResponse, include_in_schema=False)
@@ -349,7 +352,7 @@ async def serve_frontend() -> FileResponse:
     """Serve the multi-view ClearPort AI application shell for all client routes."""
     if not FRONTEND_INDEX.exists():
         raise HTTPException(status_code=500, detail="Frontend index.html is missing.")
-    return FileResponse(FRONTEND_INDEX, media_type="text/html")
+    return FileResponse(FRONTEND_INDEX, media_type="text/html", headers=NO_CACHE_HEADERS)
 
 
 @app.get("/styles.css", include_in_schema=False)
@@ -358,7 +361,7 @@ async def serve_styles() -> FileResponse:
     css_path = FRONTEND_DIR / "styles.css"
     if not css_path.exists():
         raise HTTPException(status_code=404, detail="styles.css missing on disk.")
-    return FileResponse(css_path, media_type=ALLOWED_ROOT_STATIC["styles.css"])
+    return FileResponse(css_path, media_type=ALLOWED_ROOT_STATIC["styles.css"], headers=NO_CACHE_HEADERS)
 
 
 @app.get("/app.js", include_in_schema=False)
@@ -367,7 +370,7 @@ async def serve_app_js() -> FileResponse:
     js_path = FRONTEND_DIR / "app.js"
     if not js_path.exists():
         raise HTTPException(status_code=404, detail="app.js missing on disk.")
-    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["app.js"])
+    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["app.js"], headers=NO_CACHE_HEADERS)
 
 
 @app.get("/corridors.js", include_in_schema=False)
@@ -376,7 +379,7 @@ async def serve_corridors_js() -> FileResponse:
     js_path = FRONTEND_DIR / "corridors.js"
     if not js_path.is_file():
         raise HTTPException(status_code=404, detail="corridors.js missing on disk.")
-    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["corridors.js"])
+    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["corridors.js"], headers=NO_CACHE_HEADERS)
 
 
 @app.get("/three-scenes.js", include_in_schema=False)
@@ -385,7 +388,7 @@ async def serve_three_scenes_js() -> FileResponse:
     js_path = FRONTEND_DIR / "three-scenes.js"
     if not js_path.is_file():
         raise HTTPException(status_code=404, detail="three-scenes.js missing on disk.")
-    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["three-scenes.js"])
+    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["three-scenes.js"], headers=NO_CACHE_HEADERS)
 
 
 @app.get("/vendor/{asset_name}", include_in_schema=False)

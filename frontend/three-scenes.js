@@ -13,7 +13,7 @@
  */
 
 import * as THREE from "/vendor/three.module.min.js";
-import { MARITIME_PORTS, resolveActiveCorridor } from "/corridors.js";
+import { FACTORY_ROAD_ROUTES, MARITIME_PORTS, resolveActiveCorridor } from "/corridors.js?v=20261220";
 
 // ---------------------------------------------------------------------------
 // Shared Lifecycle Registry & Persistent Camera State
@@ -139,32 +139,32 @@ function latLonToVec3(lat, lon, radius) {
 
 const WORLD_LAND_POLYGONS = [
   // North America
-  [[-166, 65], [-152, 70], [-132, 69], [-110, 68], [-94, 62], [-80, 63], [-64, 59], [-55, 51], [-66, 44], [-71, 41], [-76, 35], [-81, 25], [-83, 30], [-90, 29], [-97, 26], [-96, 19], [-88, 21], [-84, 10], [-78, 8], [-86, 12], [-93, 15], [-105, 20], [-112, 31], [-117, 32], [-124, 40], [-125, 49], [-136, 58], [-152, 60], [-162, 55]],
+  [[-166, 65], [-152, 70], [-132, 69], [-110, 68], [-94, 62], [-80, 63], [-64, 59], [-55, 51], [-66, 44], [-71, 41], [-74, 40.5], [-76, 35], [-81, 25], [-83, 30], [-90, 29], [-97, 26], [-96, 19], [-88, 21], [-84, 10], [-78, 8], [-86, 12], [-93, 15], [-105, 20], [-112, 31], [-117, 32], [-124, 40], [-125, 49], [-136, 58], [-152, 60], [-162, 55]],
   // Greenland
   [[-52, 60], [-42, 60], [-22, 70], [-18, 81], [-45, 83], [-66, 76], [-56, 68]],
   // South America
   [[-78, 9], [-71, 12], [-61, 10], [-50, 1], [-35, -6], [-38, -14], [-42, -23], [-52, -33], [-62, -41], [-68, -54], [-74, -52], [-73, -40], [-71, -18], [-81, -5], [-79, 2]],
-  // Europe (refined Western/North Sea & Mediterranean)
-  [[-9, 37], [-9, 43], [-2, 43], [-5, 48], [2, 51], [4.5, 52], [6.5, 53.5], [9.8, 54.2], [11, 58], [5, 61], [15, 68], [28, 71], [40, 67], [32, 60], [21, 60], [20, 55], [14, 54], [28, 46], [29, 41], [23, 37], [18, 40], [14, 45], [8, 44], [3, 42], [-5, 36]],
+  // Europe (refined Atlantic, North Sea & Mediterranean coastline)
+  [[-9.2, 37.0], [-9.3, 41.2], [-8.8, 43.4], [-2.0, 43.4], [-1.3, 46.2], [-4.6, 48.4], [-1.8, 49.6], [1.8, 51.0], [3.6, 51.5], [4.5, 52.1], [6.2, 53.4], [8.5, 53.8], [9.8, 54.0], [8.4, 57.1], [10.6, 57.7], [11.5, 56.0], [10.7, 59.9], [5.2, 60.4], [10.5, 64.0], [16.5, 69.0], [28.0, 71.0], [40.0, 67.0], [31.5, 60.0], [21.5, 60.4], [20.5, 55.2], [14.2, 54.0], [28.5, 46.5], [29.0, 41.1], [23.8, 37.9], [20.5, 39.6], [18.4, 40.3], [15.6, 38.1], [13.5, 41.8], [13.8, 45.6], [9.0, 44.4], [5.3, 43.3], [3.1, 42.3], [-0.4, 38.3], [-5.4, 36.1]],
   // UK & Ireland
-  [[-6, 50], [2, 51], [1, 55], [-3, 58], [-6, 57], [-5, 52]],
-  [[-10, 52], [-6, 52], [-6, 55], [-9, 55]],
-  // Africa
-  [[-17, 15], [-13, 28], [-6, 36], [10, 37], [12, 33], [25, 32], [32.5, 31], [34, 27], [39, 19], [43, 12], [51, 11], [42, -1], [40, -11], [35, -24], [28, -33], [19, -34.8], [15, -26], [12, -15], [9, -2], [9, 4], [-5, 5], [-15, 11]],
+  [[-5.7, 50.1], [1.4, 51.1], [1.7, 52.6], [-0.2, 53.7], [-1.6, 55.6], [-2.0, 57.6], [-3.2, 58.6], [-5.5, 58.4], [-5.8, 55.6], [-3.5, 53.4], [-5.2, 51.7]],
+  [[-10.1, 51.7], [-6.1, 52.2], [-5.6, 54.6], [-8.4, 55.2], [-9.9, 53.5]],
+  // Africa (refined Red Sea, Horn & Cape coastlines)
+  [[-17.4, 14.7], [-16.2, 20.8], [-13.2, 27.9], [-9.6, 30.4], [-5.8, 35.8], [3.0, 36.8], [10.3, 37.2], [11.5, 33.2], [20.0, 32.8], [25.2, 31.6], [30.0, 31.2], [32.6, 31.2], [33.8, 27.2], [37.2, 21.5], [39.0, 18.0], [42.6, 13.0], [43.4, 11.6], [48.9, 11.3], [51.3, 11.8], [49.0, 5.0], [41.5, -1.6], [39.5, -6.8], [40.6, -11.0], [40.7, -15.0], [35.4, -20.0], [35.4, -24.0], [32.6, -26.0], [31.0, -29.8], [27.9, -33.0], [20.0, -34.8], [18.3, -34.1], [15.0, -26.6], [12.0, -16.8], [13.2, -8.8], [9.4, 0.4], [9.3, 4.0], [3.4, 6.4], [-4.0, 5.2], [-7.7, 4.4], [-13.6, 9.5]],
   // Madagascar
-  [[44, -25], [47, -25], [50, -13], [47, -14], [44, -20]],
-  // Arabia & Middle East
-  [[35, 31], [40, 37], [48, 30], [56, 26], [59, 22], [52, 16], [43.5, 12.6], [39, 21], [35, 29]],
-  // Eurasia / India / SE Asia (refined Indian coastline)
-  [[36, 37], [42, 42], [48, 46], [40, 66], [68, 71], [104, 75], [138, 72], [170, 66], [162, 55], [141, 52], [132, 42], [129, 35], [122, 39], [122, 31], [120, 23], [109, 20], [109, 12], [103.8, 1.3], [100, 6], [98, 15], [94, 16], [90, 22], [86, 20], [82.5, 16.5], [80.3, 13], [77.5, 8.1], [74.8, 13], [72.9, 19], [69.7, 22.8], [67, 25], [57, 26], [48, 30], [38, 37]],
+  [[44.0, -25.1], [47.1, -25.0], [50.4, -15.3], [49.3, -12.0], [46.5, -15.7], [44.2, -20.3]],
+  // Arabia & Middle East (accurate Persian Gulf, Oman & Red Sea)
+  [[34.9, 31.5], [36.2, 36.8], [42.0, 37.2], [48.0, 30.0], [50.2, 26.2], [51.5, 25.3], [54.4, 24.5], [56.3, 26.1], [59.8, 22.5], [58.0, 20.1], [54.1, 17.0], [49.1, 14.5], [45.0, 12.8], [43.4, 12.6], [42.6, 16.5], [39.1, 21.5], [37.0, 25.2], [34.8, 28.0], [34.9, 29.5]],
+  // Eurasia / India / SE Asia (high-resolution Gujarat, Konkan, Malabar, Coromandel & Bengal coasts)
+  [[36.0, 37.0], [42.0, 42.0], [48.0, 46.0], [40.0, 66.0], [68.0, 71.0], [104.0, 75.0], [138.0, 72.0], [170.0, 66.0], [162.0, 55.0], [141.0, 52.0], [132.0, 42.0], [129.0, 35.0], [122.0, 39.0], [122.0, 31.0], [120.0, 23.0], [109.0, 20.0], [109.0, 12.0], [105.0, 8.6], [103.8, 1.3], [101.4, 3.0], [100.2, 5.4], [98.4, 9.8], [97.6, 15.8], [94.3, 16.0], [92.2, 20.9], [89.0, 21.8], [87.0, 21.5], [85.8, 19.8], [83.3, 17.7], [81.6, 16.4], [80.1, 15.2], [80.3, 13.1], [79.8, 10.3], [78.8, 9.2], [77.5, 8.1], [76.2, 9.9], [74.8, 12.9], [73.8, 15.4], [73.2, 17.6], [72.8, 19.0], [72.7, 20.8], [72.5, 22.1], [71.4, 20.8], [69.0, 22.2], [70.2, 22.8], [68.5, 23.6], [67.0, 24.9], [62.0, 25.2], [56.5, 27.1], [52.0, 27.8], [48.5, 30.0], [41.5, 37.2]],
   // Sri Lanka
-  [[79.8, 9.6], [81.8, 7.6], [80.6, 5.9], [79.8, 7.2]],
+  [[79.9, 9.8], [81.3, 8.5], [81.8, 7.1], [80.6, 5.9], [79.8, 6.9], [79.7, 8.4]],
   // Japan
   [[130, 31], [135, 34], [141, 36], [145, 43], [140, 44], [136, 37], [131, 34]],
   // Indonesia & Philippines
-  [[95, 5], [100, 1], [105, -6], [102, -4], [97, 2]],
-  [[105, -6], [114, -8], [114, -7], [106, -6]],
-  [[109, 1], [117, 6], [118, -3], [111, -3]],
+  [[95.3, 5.5], [99.8, 2.8], [104.5, -1.6], [105.7, -5.9], [102.2, -3.8], [97.4, 2.1]],
+  [[105.3, -6.1], [110.5, -6.8], [114.4, -8.3], [113.8, -7.7], [108.5, -7.7], [105.8, -6.8]],
+  [[109.1, 1.2], [116.8, 6.8], [118.8, 1.0], [116.0, -3.5], [111.5, -3.2]],
   [[120, 18], [123, 14], [126, 7], [122, 8], [119, 15]],
   // Australia & New Zealand
   [[114, -22], [122, -17], [131, -12], [142, -11], [149, -20], [153, -28], [150, -37], [140, -38], [131, -32], [115, -34], [113, -26]],
@@ -172,24 +172,17 @@ const WORLD_LAND_POLYGONS = [
 ];
 
 const NIGHT_HUB_CLUSTERS = [
-  // [lon, lat, radiusPx, color]
-  [72.95, 18.95, 22, "rgba(251, 191, 36, 0.72)"],  // Mumbai / JNPT / Pune
-  [73.86, 18.76, 16, "rgba(56, 189, 248, 0.65)"],  // Chakan MIDC Pune
-  [69.71, 22.74, 16, "rgba(251, 191, 36, 0.60)"],  // Mundra / Gujarat
-  [80.29, 13.09, 17, "rgba(251, 191, 36, 0.60)"],  // Chennai
-  [77.20, 28.61, 18, "rgba(251, 191, 36, 0.55)"],  // Delhi NCR
-  [4.48, 51.92, 24, "rgba(56, 189, 248, 0.72)"],   // Rotterdam / Benelux
-  [9.99, 53.55, 20, "rgba(251, 191, 36, 0.62)"],   // Hamburg / N. Europe
-  [-0.12, 51.50, 18, "rgba(251, 191, 36, 0.55)"],  // London
-  [55.06, 25.01, 20, "rgba(251, 191, 36, 0.72)"],  // Dubai / Jebel Ali
-  [32.55, 29.96, 16, "rgba(245, 158, 11, 0.70)"],  // Suez / Cairo
-  [103.82, 1.26, 22, "rgba(56, 189, 248, 0.72)"],  // Singapore
-  [121.47, 31.23, 24, "rgba(251, 191, 36, 0.65)"], // Shanghai
-  [114.17, 22.32, 20, "rgba(251, 191, 36, 0.60)"], // Shenzhen / HK
-  [139.69, 35.68, 20, "rgba(251, 191, 36, 0.58)"], // Tokyo
-  [-74.04, 40.67, 24, "rgba(56, 189, 248, 0.68)"], // New York / NJ
-  [-118.24, 33.74, 18, "rgba(251, 191, 36, 0.55)"],// Los Angeles / Long Beach
-  [18.42, -33.92, 15, "rgba(245, 158, 11, 0.60)"], // Cape Town
+  // Subtle crisp pinpoint port/city markers (no oversized muddy glare)
+  [72.95, 18.95, 9, "rgba(56, 189, 248, 0.55)"],   // Mumbai / JNPT
+  [73.86, 18.76, 7, "rgba(52, 211, 153, 0.55)"],   // Chakan MIDC Pune
+  [69.71, 22.74, 8, "rgba(56, 189, 248, 0.50)"],   // Mundra
+  [80.29, 13.09, 8, "rgba(56, 189, 248, 0.50)"],   // Chennai
+  [4.48, 51.92, 10, "rgba(56, 189, 248, 0.55)"],   // Rotterdam
+  [9.99, 53.55, 9, "rgba(56, 189, 248, 0.50)"],    // Hamburg
+  [55.06, 25.01, 9, "rgba(251, 191, 36, 0.52)"],   // Jebel Ali
+  [32.55, 29.96, 8, "rgba(245, 158, 11, 0.52)"],   // Suez
+  [103.82, 1.26, 9, "rgba(56, 189, 248, 0.55)"],   // Singapore
+  [-74.04, 40.67, 10, "rgba(56, 189, 248, 0.52)"], // New York
 ];
 
 let cachedEarthDiffuseCanvas = null;
@@ -199,38 +192,30 @@ function buildProceduralEarthCanvases() {
   if (cachedEarthDiffuseCanvas && cachedEarthSpecularCanvas) {
     return { diffuse: cachedEarthDiffuseCanvas, specular: cachedEarthSpecularCanvas };
   }
-  const w = 2048;
-  const h = 1024;
+  const w = 1536;
+  const h = 768;
   const toXY = (lon, lat) => [((lon + 180) / 360) * w, ((90 - lat) / 180) * h];
 
-  // 1. Diffuse Night-Telemetry Tactical Earth Canvas
+  // 1. Crisp Dark-Slate Cartographic Earth Canvas (lightweight, refined, zero clutter)
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext("2d");
 
   const oceanGrad = ctx.createLinearGradient(0, 0, 0, h);
-  oceanGrad.addColorStop(0, "#020A16");
-  oceanGrad.addColorStop(0.24, "#04162D");
-  oceanGrad.addColorStop(0.5, "#061F3E");
-  oceanGrad.addColorStop(0.76, "#04162D");
-  oceanGrad.addColorStop(1, "#020A16");
+  oceanGrad.addColorStop(0, "#030B17");
+  oceanGrad.addColorStop(0.25, "#051428");
+  oceanGrad.addColorStop(0.5, "#071B34");
+  oceanGrad.addColorStop(0.75, "#051428");
+  oceanGrad.addColorStop(1, "#030B17");
   ctx.fillStyle = oceanGrad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle bathymetry ocean sheen bands
-  const sheen = ctx.createRadialGradient(w * 0.62, h * 0.44, 20, w * 0.62, h * 0.44, w * 0.45);
-  sheen.addColorStop(0, "rgba(14, 165, 233, 0.14)");
-  sheen.addColorStop(0.6, "rgba(2, 132, 199, 0.04)");
-  sheen.addColorStop(1, "rgba(2, 11, 24, 0)");
-  ctx.fillStyle = sheen;
-  ctx.fillRect(0, 0, w, h);
-
-  // Tactical 15-degree hydrographic graticule
-  ctx.lineWidth = 1;
+  // Whisper-subtle 15-degree cartographic graticule
+  ctx.lineWidth = 0.85;
   for (let lon = -180; lon <= 180; lon += 15) {
     const x = ((lon + 180) / 360) * w;
-    ctx.strokeStyle = lon % 30 === 0 ? "rgba(56, 189, 248, 0.12)" : "rgba(56, 189, 248, 0.045)";
+    ctx.strokeStyle = lon % 30 === 0 ? "rgba(56, 189, 248, 0.09)" : "rgba(56, 189, 248, 0.035)";
     ctx.beginPath();
     ctx.moveTo(x, 0);
     ctx.lineTo(x, h);
@@ -238,34 +223,17 @@ function buildProceduralEarthCanvases() {
   }
   for (let lat = -75; lat <= 75; lat += 15) {
     const y = ((90 - lat) / 180) * h;
-    ctx.strokeStyle = lat === 0 ? "rgba(56, 189, 248, 0.22)" : lat % 30 === 0 ? "rgba(56, 189, 248, 0.10)" : "rgba(56, 189, 248, 0.04)";
+    ctx.strokeStyle = lat === 0 ? "rgba(56, 189, 248, 0.16)" : lat % 30 === 0 ? "rgba(56, 189, 248, 0.08)" : "rgba(56, 189, 248, 0.03)";
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(w, y);
     ctx.stroke();
   }
 
-  // Coastal shelf outer glow
-  ctx.save();
-  ctx.strokeStyle = "rgba(56, 189, 248, 0.16)";
-  ctx.lineWidth = 7;
-  ctx.lineJoin = "round";
-  for (const poly of WORLD_LAND_POLYGONS) {
-    ctx.beginPath();
-    poly.forEach(([lon, lat], idx) => {
-      const [x, y] = toXY(lon, lat);
-      if (idx === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.closePath();
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Landmass fill + crisp luminous coastline
-  ctx.fillStyle = "#0B2444";
-  ctx.strokeStyle = "#38BDF8";
-  ctx.lineWidth = 1.65;
+  // Refined landmass fill + razor-sharp 1.15px coastal hairline
+  ctx.fillStyle = "#0D2340";
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.52)";
+  ctx.lineWidth = 1.15;
   ctx.lineJoin = "round";
   for (const poly of WORLD_LAND_POLYGONS) {
     ctx.beginPath();
@@ -276,13 +244,10 @@ function buildProceduralEarthCanvases() {
     });
     ctx.closePath();
     ctx.fill();
-    ctx.save();
-    ctx.globalAlpha = 0.65;
     ctx.stroke();
-    ctx.restore();
   }
 
-  // Precision topographic dot-matrix inside continents
+  // Fine subtle interior topo dots
   ctx.save();
   ctx.beginPath();
   for (const poly of WORLD_LAND_POLYGONS) {
@@ -294,20 +259,20 @@ function buildProceduralEarthCanvases() {
     ctx.closePath();
   }
   ctx.clip();
-  ctx.fillStyle = "rgba(125, 211, 252, 0.28)";
-  for (let y = 6; y < h; y += 9) {
-    for (let x = 6; x < w; x += 9) {
-      ctx.fillRect(x, y, 2.2, 2.2);
+  ctx.fillStyle = "rgba(125, 211, 252, 0.15)";
+  for (let y = 5; y < h; y += 8) {
+    for (let x = 5; x < w; x += 8) {
+      ctx.fillRect(x, y, 1.4, 1.4);
     }
   }
   ctx.restore();
 
-  // Glowing Coastal Port & Industrial City Light Clusters
+  // Subtle pinpoint city hubs
   for (const [lon, lat, r, col] of NIGHT_HUB_CLUSTERS) {
     const [cx, cy] = toXY(lon, lat);
-    const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, r);
-    g.addColorStop(0, "rgba(255, 255, 255, 0.92)");
-    g.addColorStop(0.28, col);
+    const g = ctx.createRadialGradient(cx, cy, 0.5, cx, cy, r);
+    g.addColorStop(0, "rgba(255, 255, 255, 0.75)");
+    g.addColorStop(0.35, col);
     g.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = g;
     ctx.beginPath();
@@ -315,19 +280,19 @@ function buildProceduralEarthCanvases() {
     ctx.fill();
   }
 
-  // 2. Specular Map (Ocean shiny, Land matte)
+  // 2. Specular Map (Ocean subtly reflective, Land matte)
   const specCanvas = document.createElement("canvas");
-  specCanvas.width = 1024;
-  specCanvas.height = 512;
+  specCanvas.width = 768;
+  specCanvas.height = 384;
   const sctx = specCanvas.getContext("2d");
-  sctx.fillStyle = "#5278a8";
-  sctx.fillRect(0, 0, 1024, 512);
+  sctx.fillStyle = "#3f628c";
+  sctx.fillRect(0, 0, 768, 384);
   sctx.fillStyle = "#080f1a";
   for (const poly of WORLD_LAND_POLYGONS) {
     sctx.beginPath();
     poly.forEach(([lon, lat], idx) => {
-      const x = ((lon + 180) / 360) * 1024;
-      const y = ((90 - lat) / 180) * 512;
+      const x = ((lon + 180) / 360) * 768;
+      const y = ((90 - lat) / 180) * 384;
       if (idx === 0) sctx.moveTo(x, y);
       else sctx.lineTo(x, y);
     });
@@ -502,6 +467,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   let focusStageIdx = typeof options.focusStageIdx === "number" ? options.focusStageIdx : null;
   const onSelectPort = typeof options.onSelectPort === "function" ? options.onSelectPort : null;
   const onSelectShipment = typeof options.onSelectShipment === "function" ? options.onSelectShipment : null;
+  const onZoomDetailChange = typeof options.onZoomDetailChange === "function" ? options.onZoomDetailChange : null;
 
   let activeCorridor = resolveActiveCorridor(originStr, destStr);
   containerEl.textContent = "";
@@ -541,8 +507,8 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   zenithLight.position.set(0, 6, -2);
   scene.add(zenithLight);
 
-  // Deep Space Starfield Backdrop (Zero purple/violet — crisp arctic white & cyan)
-  const starCount = 850;
+  // Calm Minimal Starfield Backdrop (320 crisp static points — 60% lighter on iGPU)
+  const starCount = 320;
   const starPositions = new Float32Array(starCount * 3);
   const starColors = new Float32Array(starCount * 3);
   const cWhite = new THREE.Color(0xe2f2ff);
@@ -560,7 +526,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     starPositions[i * 3] = r * s * Math.cos(theta);
     starPositions[i * 3 + 1] = r * u;
     starPositions[i * 3 + 2] = r * s * Math.sin(theta);
-    const col = nextRand() > 0.72 ? cCyan : cWhite;
+    const col = nextRand() > 0.78 ? cCyan : cWhite;
     starColors[i * 3] = col.r;
     starColors[i * 3 + 1] = col.g;
     starColors[i * 3 + 2] = col.b;
@@ -571,10 +537,10 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   const starField = new THREE.Points(
     starGeo,
     new THREE.PointsMaterial({
-      size: 0.055,
+      size: 0.045,
       vertexColors: true,
       transparent: true,
-      opacity: 0.75,
+      opacity: 0.55,
       depthWrite: false,
     })
   );
@@ -586,63 +552,39 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   const { diffuse, specular } = buildProceduralEarthCanvases();
   const earthTexture = new THREE.CanvasTexture(diffuse);
   earthTexture.colorSpace = THREE.SRGBColorSpace;
-  earthTexture.anisotropy = 4;
+  earthTexture.anisotropy = 2;
   const specTexture = new THREE.CanvasTexture(specular);
 
   const earthMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(1, 72, 54),
+    new THREE.SphereGeometry(1, 48, 36),
     new THREE.MeshPhongMaterial({
       map: earthTexture,
       specularMap: specTexture,
       specular: new THREE.Color(0x38bdf8),
-      shininess: 26,
+      shininess: 22,
     })
   );
   globeGroup.add(earthMesh);
 
-  // Custom GLSL Fresnel Atmospheric Glow & Rim Shaders
+  // Subtle GLSL Fresnel Atmospheric Glow & Rim Shaders (lightweight 40x28 mesh)
   const { outerAtmoMat, innerRimMat } = buildAtmosphereShaders();
-  const outerAtmoMesh = new THREE.Mesh(new THREE.SphereGeometry(1.135, 64, 48), outerAtmoMat);
-  const innerRimMesh = new THREE.Mesh(new THREE.SphereGeometry(1.004, 64, 48), innerRimMat);
+  const outerAtmoMesh = new THREE.Mesh(new THREE.SphereGeometry(1.12, 40, 28), outerAtmoMat);
+  const innerRimMesh = new THREE.Mesh(new THREE.SphereGeometry(1.003, 40, 28), innerRimMat);
   globeGroup.add(outerAtmoMesh, innerRimMesh);
 
-  // Sci-Fi Orbital Telemetry Gimbal Rings
+  // Single Whisper-Subtle Static Equatorial Hairline (replaces heavy 3-ring spinner)
   const orbitalRingGroup = new THREE.Group();
-  const buildCircleLine = (radius, segs, color, opacity) => {
-    const pts = [];
-    for (let i = 0; i <= segs; i++) {
-      const a = (i / segs) * Math.PI * 2;
-      pts.push(new THREE.Vector3(Math.cos(a) * radius, 0, Math.sin(a) * radius));
-    }
-    return new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(pts),
-      new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false })
-    );
-  };
-  const primaryGimbal = buildCircleLine(1.22, 128, 0x38bdf8, 0.16);
-  primaryGimbal.rotation.x = THREE.MathUtils.degToRad(14);
-  orbitalRingGroup.add(primaryGimbal);
-
-  // Graduated telemetry ticks along orbital gimbal
-  const tickPts = [];
-  for (let i = 0; i < 72; i++) {
-    const a = (i / 72) * Math.PI * 2;
-    const len = i % 6 === 0 ? 0.045 : 0.02;
-    tickPts.push(
-      new THREE.Vector3(Math.cos(a) * 1.22, 0, Math.sin(a) * 1.22),
-      new THREE.Vector3(Math.cos(a) * (1.22 + len), 0, Math.sin(a) * (1.22 + len))
-    );
+  const eqPts = [];
+  for (let i = 0; i <= 96; i++) {
+    const a = (i / 96) * Math.PI * 2;
+    eqPts.push(new THREE.Vector3(Math.cos(a) * 1.18, 0, Math.sin(a) * 1.18));
   }
-  const gimbalTicks = new THREE.LineSegments(
-    new THREE.BufferGeometry().setFromPoints(tickPts),
-    new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.28, depthWrite: false })
+  const primaryGimbal = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(eqPts),
+    new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.11, depthWrite: false })
   );
-  gimbalTicks.rotation.x = THREE.MathUtils.degToRad(14);
-  orbitalRingGroup.add(gimbalTicks);
-
-  const secondaryOrbit = buildCircleLine(1.31, 128, 0x0ea5e9, 0.1);
-  secondaryOrbit.rotation.set(THREE.MathUtils.degToRad(-24), 0, THREE.MathUtils.degToRad(18));
-  orbitalRingGroup.add(secondaryOrbit);
+  primaryGimbal.rotation.x = THREE.MathUtils.degToRad(12);
+  orbitalRingGroup.add(primaryGimbal);
   globeGroup.add(orbitalRingGroup);
 
   // Interactive Holographic Port Beacons (Light Spires + Expanding Radar Rings)
@@ -658,25 +600,25 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     const isChokepoint = port.role === "chokepoint";
     const baseColor = isChokepoint ? 0xf59e0b : port.role === "origin" ? 0x10b981 : port.role === "waypoint" ? 0xf59e0b : 0x38bdf8;
 
-    const beaconHeight = isChokepoint ? 0.072 : 0.056;
-    const spireGeo = new THREE.CylinderGeometry(0.0022, 0.0055, beaconHeight, 10, 1, true);
+    const beaconHeight = isChokepoint ? 0.046 : 0.036;
+    const spireGeo = new THREE.CylinderGeometry(0.0014, 0.0036, beaconHeight, 8, 1, true);
     const spireMat = new THREE.MeshBasicMaterial({
       color: baseColor,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.62,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     const spireMesh = new THREE.Mesh(spireGeo, spireMat);
-    const midPos = dir.clone().multiplyScalar(1.006 + beaconHeight * 0.5);
+    const midPos = dir.clone().multiplyScalar(1.005 + beaconHeight * 0.5);
     spireMesh.position.copy(midPos);
     spireMesh.quaternion.setFromUnitVectors(upVec, dir);
     pinGroup.add(spireMesh);
 
-    const tipPos = dir.clone().multiplyScalar(1.008 + beaconHeight);
+    const tipPos = dir.clone().multiplyScalar(1.007 + beaconHeight);
     const pinMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(isChokepoint ? 0.017 : 0.014, 0),
+      new THREE.OctahedronGeometry(isChokepoint ? 0.012 : 0.010, 0),
       new THREE.MeshBasicMaterial({ color: baseColor })
     );
     pinMesh.position.copy(tipPos);
@@ -684,19 +626,19 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     pinGroup.add(pinMesh);
     clickablePins.push(pinMesh);
 
-    // Expanding ground sonar wave ring
+    // Subtle sonar ring — animated ONLY on the focused/endpoint node (never all 10 at once)
     const sonarRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.018, 0.028, 32),
+      new THREE.RingGeometry(0.014, 0.020, 24),
       new THREE.MeshBasicMaterial({
         color: baseColor,
         transparent: true,
-        opacity: isChokepoint ? 0.9 : 0.6,
+        opacity: 0,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
     );
-    sonarRing.position.copy(dir.clone().multiplyScalar(1.008));
+    sonarRing.position.copy(dir.clone().multiplyScalar(1.007));
     sonarRing.lookAt(dir.clone().multiplyScalar(2));
     pinGroup.add(sonarRing);
 
@@ -704,11 +646,12 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     pill.type = "button";
     pill.className = `three-port-pill ${isChokepoint ? "is-warn" : ""}`;
     pill.textContent = port.code;
-    pill.title = `${port.name} (${port.city})`;
-    pill.setAttribute("aria-label", `Select ${port.name}`);
+    pill.title = `${port.name} (${port.city}) — Click for detailed view`;
+    pill.setAttribute("aria-label", `Inspect ${port.name}`);
     pill.addEventListener("pointerdown", (ev) => ev.stopPropagation());
     pill.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      focusPlaceInternal(port.code, { openDetail: true });
       if (onSelectPort) onSelectPort(port);
     });
     labelLayer.appendChild(pill);
@@ -726,12 +669,31 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     });
   }
 
+  // Dedicated Clickable Factory Pill (shows small factory icon + name on globe)
+  const factoryPill = document.createElement("button");
+  factoryPill.type = "button";
+  factoryPill.className = "three-port-pill is-factory is-hidden";
+  factoryPill.setAttribute("aria-hidden", "true");
+  factoryPill.tabIndex = -1;
+  factoryPill.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+  factoryPill.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const facCode = `FACTORY:${activeCorridor.origin}`;
+    focusPlaceInternal(facCode, { openDetail: true });
+    if (onSelectPort) {
+      const op = MARITIME_PORTS[activeCorridor.origin] || MARITIME_PORTS.INNSA;
+      onSelectPort({ ...op, code: facCode, role: "factory", name: op.factoryName || "Factory Dispatch" });
+    }
+  });
+  labelLayer.appendChild(factoryPill);
+  let factoryMeta = null;
+
   const routeGroup = new THREE.Group();
   const fleetGroup = new THREE.Group();
   globeGroup.add(fleetGroup, routeGroup);
 
-  // Hoisted pulse geometry & material for streaming telemetry packets
-  const pulseGeo = new THREE.SphereGeometry(0.0095, 10, 10);
+  // Hoisted crisp tiny telemetry pulse geometry (lightweight)
+  const pulseGeo = new THREE.SphereGeometry(0.0058, 8, 8);
   const pulseMatPrimary = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
   const pulseMatReroute = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
   const hoistedRouteGeos = new Set([pulseGeo]);
@@ -742,9 +704,13 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   let pulseOrbs = [];
   let fleetTracks = [];
   let clickableFleetMeshes = [];
+  let clickableFactoryMeshes = [];
   let vesselT = 0.28;
   const reduced = prefersReducedMotion();
   let autoPaused = reduced;
+  let cameraLocked = false;
+  let focusedPlaceCode = null;
+  let detailOverlayOpen = false;
   let pointerInside = false;
   let disposed = false;
   let rafId = 0;
@@ -758,6 +724,53 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     targetLon: activeCorridor.focusLon,
     targetDist: savedGlobeCamera.dist,
   };
+
+  function getPlaceCoords(placeCode) {
+    if (String(placeCode || "").startsWith("FACTORY:")) {
+      const originCode = String(placeCode).split(":")[1] || activeCorridor.origin;
+      const op = MARITIME_PORTS[originCode] || MARITIME_PORTS.INNSA;
+      return { lat: op.factoryLat ?? op.lat, lon: op.factoryLon ?? op.lon };
+    }
+    const p = MARITIME_PORTS[placeCode];
+    return p ? { lat: p.lat, lon: p.lon } : { lat: activeCorridor.focusLat, lon: activeCorridor.focusLon };
+  }
+
+  function findNearestPlaceToCamera() {
+    if (focusedPlaceCode) return focusedPlaceCode;
+    const oPort = MARITIME_PORTS[activeCorridor.origin] || MARITIME_PORTS.INNSA;
+    const candidates = [
+      ...Object.values(MARITIME_PORTS).map((p) => ({ code: p.code, lat: p.lat, lon: p.lon })),
+    ];
+    if (oPort.factoryLat && oPort.factoryLon) {
+      candidates.push({ code: `FACTORY:${oPort.code}`, lat: oPort.factoryLat, lon: oPort.factoryLon });
+    }
+    let bestCode = activeCorridor.origin;
+    let bestDist = Infinity;
+    for (const c of candidates) {
+      const d = Math.hypot(c.lat - camState.lat, shortestLonDelta(camState.lon, c.lon));
+      if (d < bestDist) {
+        bestDist = d;
+        bestCode = c.code;
+      }
+    }
+    return bestCode;
+  }
+
+  function focusPlaceInternal(placeCode, { openDetail = true } = {}) {
+    cameraLocked = true;
+    focusedPlaceCode = placeCode;
+    const coords = getPlaceCoords(placeCode);
+    camState.targetLat = coords.lat;
+    camState.targetLon = coords.lon;
+    camState.targetDist = openDetail ? 1.72 : 2.15;
+    if (openDetail) {
+      detailOverlayOpen = true;
+      if (onZoomDetailChange) {
+        onZoomDetailChange({ open: true, placeCode, reason: "click" });
+      }
+    }
+    requestSingleRender();
+  }
 
   function getTargetFocus(cor, mode, stageIdx = null) {
     const oPort = MARITIME_PORTS[cor.origin] || MARITIME_PORTS.INNSA;
@@ -805,11 +818,11 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
         shp.status === "ACTION_REQUIRED" ? 0xf59e0b : shp.status === "CLEARED" ? 0x10b981 : 0x0ea5e9;
 
       const tube = new THREE.Mesh(
-        new THREE.TubeGeometry(curve, 52, 0.0034, 6, false),
+        new THREE.TubeGeometry(curve, 36, 0.0020, 5, false),
         new THREE.MeshBasicMaterial({
           color: laneColor,
           transparent: true,
-          opacity: 0.42,
+          opacity: 0.24,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         })
@@ -817,16 +830,34 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       fleetGroup.add(tube);
 
       const beacon = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.015, 0),
+        new THREE.OctahedronGeometry(0.011, 0),
         new THREE.MeshBasicMaterial({ color: laneColor })
       );
       beacon.userData = { shipmentId: shp.id };
+      const stageFrac = Math.max(0.08, Math.min(0.92, ((Number(shp.current_stage_idx ?? 2) + 0.5) / 7)));
+      beacon.position.copy(curve.getPointAt(stageFrac));
       fleetGroup.add(beacon);
       clickableFleetMeshes.push(beacon);
 
-      const stageFrac = Math.max(0.08, Math.min(0.92, ((Number(shp.current_stage_idx ?? 2) + 0.5) / 7)));
-      fleetTracks.push({ curve, beacon, t: stageFrac, speed: 0.022 + (idx % 3) * 0.008 });
+      // Calm static positioned background vessels (reduces visual noise & CPU load)
+      fleetTracks.push({ curve, beacon, t: stageFrac, speed: 0 });
     });
+  }
+
+  function buildMiniFactoryMesh() {
+    const g = new THREE.Group();
+    const bodyMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+    const roofMat = new THREE.MeshBasicMaterial({ color: 0x6ee7b7 });
+    const hall = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.012, 0.016), bodyMat);
+    hall.position.set(0, 0.006, 0);
+    const roof1 = new THREE.Mesh(new THREE.ConeGeometry(0.007, 0.009, 3), roofMat);
+    roof1.position.set(-0.005, 0.015, 0);
+    const roof2 = new THREE.Mesh(new THREE.ConeGeometry(0.007, 0.009, 3), roofMat);
+    roof2.position.set(0.005, 0.015, 0);
+    const chimney = new THREE.Mesh(new THREE.CylinderGeometry(0.0022, 0.003, 0.022, 6), roofMat);
+    chimney.position.set(0.009, 0.014, -0.004);
+    g.add(hall, roof1, roof2, chimney);
+    return g;
   }
 
   function rebuildRoutes(nextOrigin, nextDest, nextMode, nextRisk, flyTo = false, nextStageIdx = undefined) {
@@ -842,44 +873,78 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
 
     clearGroupWithDispose(routeGroup);
     pulseOrbs = [];
+    clickableFactoryMeshes = [];
+    factoryMeta = null;
 
-    // 1. Inland Factory -> Origin Port Holographic Link Vector
+    // 1. Detailed Multi-Waypoint Inland Factory -> Origin Port Highway Route + 3D Factory Marker
     const oPort = MARITIME_PORTS[cor.origin] || MARITIME_PORTS.INNSA;
+    const roadRoute = FACTORY_ROAD_ROUTES[cor.origin];
     if (oPort.factoryLat && oPort.factoryLon) {
-      const facPos = latLonToVec3(oPort.factoryLat, oPort.factoryLon, 1.012);
-      const portPos = latLonToVec3(oPort.lat, oPort.lon, 1.012);
-      const midLift = facPos.clone().add(portPos).multiplyScalar(0.515);
-      const facCurve = new THREE.QuadraticBezierCurve3(facPos, midLift, portPos);
-      const facArc = new THREE.Mesh(
-        new THREE.TubeGeometry(facCurve, 24, 0.0048, 6, false),
-        new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.95 })
+      const roadPts = (roadRoute?.waypoints?.length ? roadRoute.waypoints : [
+        { lat: oPort.factoryLat, lon: oPort.factoryLon },
+        { lat: oPort.lat, lon: oPort.lon },
+      ]).map((wp) => latLonToVec3(wp.lat, wp.lon, 1.008));
+
+      const roadCurve = new THREE.CatmullRomCurve3(roadPts, false, "catmullrom", 0.25);
+      const roadArc = new THREE.Mesh(
+        new THREE.TubeGeometry(roadCurve, 28, 0.0032, 6, false),
+        new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.95 })
       );
-      const facBeacon = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.013, 0),
-        new THREE.MeshBasicMaterial({ color: 0x34d399 })
-      );
-      facBeacon.position.copy(facPos);
-      routeGroup.add(facArc, facBeacon);
+      routeGroup.add(roadArc);
+
+      // Subtle highway intermediate waypoint dots (Toll / CFS)
+      for (let i = 1; i < roadPts.length - 1; i++) {
+        const stopDot = new THREE.Mesh(
+          new THREE.SphereGeometry(0.0048, 8, 8),
+          new THREE.MeshBasicMaterial({ color: 0xa7f3d0 })
+        );
+        stopDot.position.copy(roadPts[i]);
+        routeGroup.add(stopDot);
+      }
+
+      // Miniature 3D Factory Marker oriented cleanly normal to Earth's surface
+      const facSurface = latLonToVec3(oPort.factoryLat, oPort.factoryLon, 1.006);
+      const facDir = facSurface.clone().normalize();
+      const facMesh = buildMiniFactoryMesh();
+      facMesh.position.copy(facSurface);
+      facMesh.quaternion.setFromUnitVectors(upVec, facDir);
+      facMesh.traverse((ch) => {
+        if (ch.isMesh) {
+          ch.userData = { placeCode: `FACTORY:${cor.origin}` };
+          clickableFactoryMeshes.push(ch);
+        }
+      });
+      routeGroup.add(facMesh);
+
+      factoryPill.textContent = `Factory · ${oPort.factoryShort || "Plant"}`;
+      factoryPill.title = `${oPort.factoryName} (${roadRoute ? `${roadRoute.totalKm} km road route` : "Inland link"}) — Click to view road corridor`;
+      factoryMeta = {
+        pos: facDir.clone().multiplyScalar(1.032),
+        dir: facDir,
+      };
+    } else {
+      factoryPill.classList.add("is-hidden");
+      factoryPill.setAttribute("aria-hidden", "true");
     }
 
-    // 2. Volumetric Dual-Layer Sea Corridor Beams (Core + Additive Energy Sheath)
-    const primaryCurve = buildRouteCurve(cor.primaryWaypoints, 1.014, 0.068);
-    const rerouteCurve = buildRouteCurve(cor.rerouteWaypoints, 1.014, 0.088);
+    // 2. Refined Razor-Crisp Sea Corridor Arcs (subtle silk core + soft glow sheath)
+    const primaryCurve = buildRouteCurve(cor.primaryWaypoints, 1.012, 0.056);
+    const rerouteCurve = buildRouteCurve(cor.rerouteWaypoints, 1.012, 0.072);
 
     const primaryCore = new THREE.Mesh(
-      new THREE.TubeGeometry(primaryCurve, 96, isReroute ? 0.0032 : 0.0065, 8, false),
+      new THREE.TubeGeometry(primaryCurve, 64, isReroute ? 0.0022 : 0.0038, 6, false),
       new THREE.MeshBasicMaterial({
         color: isReroute ? 0x64748b : 0x7dd3fc,
         transparent: true,
-        opacity: isReroute ? 0.35 : 0.98,
+        opacity: isReroute ? 0.28 : 0.92,
       })
     );
     const primaryGlow = new THREE.Mesh(
-      new THREE.TubeGeometry(primaryCurve, 96, isReroute ? 0.006 : 0.0155, 8, false),
+      new THREE.TubeGeometry(primaryCurve, 64, isReroute ? 0.004 : 0.0085, 6, false),
       new THREE.MeshBasicMaterial({
         color: 0x0ea5e9,
         transparent: true,
-        opacity: isReroute ? 0.08 : 0.26,
+        opacity: isReroute ? 0.06 : 0.17,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
@@ -887,32 +952,32 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     routeGroup.add(primaryCore, primaryGlow);
 
     const rerouteCore = new THREE.Mesh(
-      new THREE.TubeGeometry(rerouteCurve, 96, isReroute ? 0.0068 : 0.0032, 8, false),
+      new THREE.TubeGeometry(rerouteCurve, 64, isReroute ? 0.0040 : 0.0022, 6, false),
       new THREE.MeshBasicMaterial({
         color: isReroute ? 0xfcd34d : 0xf59e0b,
         transparent: true,
-        opacity: isReroute ? 0.98 : 0.38,
+        opacity: isReroute ? 0.92 : 0.28,
       })
     );
     const rerouteGlow = new THREE.Mesh(
-      new THREE.TubeGeometry(rerouteCurve, 96, isReroute ? 0.016 : 0.007, 8, false),
+      new THREE.TubeGeometry(rerouteCurve, 64, isReroute ? 0.009 : 0.0045, 6, false),
       new THREE.MeshBasicMaterial({
         color: 0xf59e0b,
         transparent: true,
-        opacity: isReroute ? 0.28 : 0.09,
+        opacity: isReroute ? 0.18 : 0.06,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
     );
     routeGroup.add(rerouteCore, rerouteGlow);
 
-    // 3. Streaming Directional Telemetry Data Pulses along Active Sea Lane
+    // 3. Minimal Subtle Telemetry Pulses (2 crisp gliding beacons instead of 8 noisy orbs)
     activeCurve = isReroute ? rerouteCurve : primaryCurve;
     const pulseMat = isReroute ? pulseMatReroute : pulseMatPrimary;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 2; i++) {
       const orb = new THREE.Mesh(pulseGeo, pulseMat);
       routeGroup.add(orb);
-      pulseOrbs.push({ mesh: orb, offset: i / 8 });
+      pulseOrbs.push({ mesh: orb, offset: i * 0.5 });
     }
 
     // 4. Port Beacon Highlighting
@@ -923,7 +988,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       pm.priority = isEndpoint ? 3 : isChoke ? 2 : 1;
       pm.pill.classList.toggle("is-active", isEndpoint);
       pm.pill.classList.toggle("is-muted", !isEndpoint && !isChoke);
-      pm.spireMesh.scale.y = isEndpoint ? 1.45 : 1.0;
+      pm.spireMesh.scale.y = isEndpoint ? 1.35 : 0.9;
       if (pm.port.code === "SUEZ") {
         const alertColor = isHighRisk ? 0xef4444 : 0xf59e0b;
         pm.pinMesh.material.color.setHex(alertColor);
@@ -934,13 +999,17 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       }
     }
 
-    // 5. Detailed Multi-Tier Container Vessel Model
-    vesselGroup = buildDetailedVesselGroup(isReroute ? 0xf59e0b : 0x38bdf8, 1.15);
+    // 5. Sleek Scaled Container Vessel Model
+    vesselGroup = buildDetailedVesselGroup(isReroute ? 0xf59e0b : 0x38bdf8, 0.92);
     routeGroup.add(vesselGroup);
 
     rebuildFleetOverlay();
 
     if (flyTo) {
+      if (!detailOverlayOpen) {
+        focusedPlaceCode = null;
+        cameraLocked = false;
+      }
       const f = getTargetFocus(cor, routeMode, focusStageIdx);
       camState.targetLat = f.lat;
       camState.targetLon = f.lon;
@@ -956,12 +1025,16 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   const sortedPins = [...pinMeta];
 
   function renderFrame(now, dt) {
+    // Zero GPU burn while Local Tactical Map Detail Overlay covers the viewport
+    if (detailOverlayOpen) return;
+
     const focusInside = containerEl.contains(document.activeElement);
-    if (!isDragging && !autoPaused && !pointerInside && !focusInside) {
-      camState.targetLon = ((camState.targetLon + dt * 1.15 + 540) % 360) - 180;
+    // Gentle drift ONLY in global Earth overview when camera is NOT locked on an inspected place
+    if (!isDragging && !autoPaused && !cameraLocked && !pointerInside && !focusInside && camState.dist > 2.65) {
+      camState.targetLon = ((camState.targetLon + dt * 0.35 + 540) % 360) - 180;
     }
 
-    const ease = reduced ? 1 : Math.min(1, dt * 5.8);
+    const ease = reduced ? 1 : Math.min(1, dt * 6.8);
     camState.lat += (camState.targetLat - camState.lat) * ease;
     camState.lon += shortestLonDelta(camState.lon, camState.targetLon) * ease;
     camState.dist += (camState.targetDist - camState.dist) * ease;
@@ -973,15 +1046,9 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     camera.position.copy(latLonToVec3(camState.lat, camState.lon, camState.dist));
     camera.lookAt(0, 0, 0);
 
-    // Subtle Orbital Gimbal Rotation
-    if (!autoPaused) {
-      orbitalRingGroup.rotation.y += dt * 0.045;
-      starField.rotation.y -= dt * 0.008;
-    }
-
-    // Active Vessel + Streaming Telemetry Pulses
+    // Subtle Active Vessel + 2 Gentle Telemetry Pulses (lightweight & calm)
     if (activeCurve && vesselGroup) {
-      if (!autoPaused) vesselT = (vesselT + dt * 0.055) % 1;
+      if (!autoPaused) vesselT = (vesselT + dt * 0.022) % 1;
       const p = activeCurve.getPointAt(vesselT);
       const tangent = activeCurve.getTangentAt(vesselT);
       tangentLook.copy(p).addScaledVector(tangent, 0.08);
@@ -992,40 +1059,41 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       for (const orb of pulseOrbs) {
         const pt = (vesselT + orb.offset) % 1;
         orb.mesh.position.copy(activeCurve.getPointAt(pt));
-        const sc = 0.65 + Math.sin(pt * Math.PI) * 0.6;
+        const sc = 0.72 + Math.sin(pt * Math.PI) * 0.35;
         orb.mesh.scale.setScalar(sc);
       }
     }
 
-    // Background Fleet Vessels
-    for (const ft of fleetTracks) {
-      if (!autoPaused) ft.t = (ft.t + dt * ft.speed) % 1;
-      ft.beacon.position.copy(ft.curve.getPointAt(ft.t));
-    }
-
-    // Expanding Ground Sonar Radar Ripples + Port Pill Projection
+    // Subtle Sonar Ring ONLY on the single focused node (or active origin) + Clean Pill Projection
     camDir.copy(camera.position).normalize();
     sortedPins.sort((a, b) => b.priority - a.priority);
     const placedBoxes = [];
     const padX = viewW < 420 ? 34 : 44;
     const padTop = viewW < 420 ? 58 : 54;
     const padBottom = viewW < 420 ? 64 : 62;
+    const activePulseCode = focusedPlaceCode && !String(focusedPlaceCode).startsWith("FACTORY:")
+      ? focusedPlaceCode
+      : activeCorridor.origin;
 
     for (const pm of sortedPins) {
-      const wave = autoPaused ? 0.35 : ((now * 0.00055 + pm.phaseOffset) % 1);
-      const ringScale = 0.85 + wave * 1.95;
-      pm.sonarRing.scale.set(ringScale, ringScale, 1);
-      pm.sonarRing.material.opacity = (1 - wave) * (pm.priority >= 2 ? 0.85 : 0.45);
-      if (!autoPaused) pm.pinMesh.rotation.y += dt * 1.4;
+      const isPulseTarget = pm.port.code === activePulseCode;
+      if (isPulseTarget) {
+        const wave = autoPaused ? 0.35 : ((now * 0.00042) % 1);
+        const ringScale = 0.9 + wave * 1.45;
+        pm.sonarRing.scale.set(ringScale, ringScale, 1);
+        pm.sonarRing.material.opacity = (1 - wave) * 0.65;
+      } else {
+        pm.sonarRing.material.opacity = 0;
+      }
 
       const dot = pm.dir.dot(camDir);
       let visible = false;
-      if (dot > 0.22) {
+      if (dot > 0.24) {
         projVec.copy(pm.pos).project(camera);
         const x = (projVec.x * 0.5 + 0.5) * viewW;
         const y = (-projVec.y * 0.5 + 0.5) * viewH;
         const inSafeZone = x >= padX && x <= viewW - padX && y >= padTop && y <= viewH - padBottom;
-        const collides = placedBoxes.some((b) => Math.abs(x - b.x) < 58 && Math.abs(y - b.y) < 28);
+        const collides = placedBoxes.some((b) => Math.abs(x - b.x) < 62 && Math.abs(y - b.y) < 30);
 
         if ((pm.priority === 3 && x >= 26 && x <= viewW - 26 && y >= 20 && y <= viewH - 36) || (inSafeZone && !collides)) {
           visible = true;
@@ -1039,6 +1107,24 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       pm.pill.classList.toggle("is-hidden", !visible);
       pm.pill.setAttribute("aria-hidden", String(!visible));
       pm.pill.tabIndex = visible ? 0 : -1;
+    }
+
+    // Project Clickable Factory Pill offset cleanly below/right of Origin Port so they never collide
+    if (factoryMeta) {
+      const fDot = factoryMeta.dir.dot(camDir);
+      let fVis = false;
+      if (fDot > 0.28) {
+        projVec.copy(factoryMeta.pos).project(camera);
+        const fx = (projVec.x * 0.5 + 0.5) * viewW;
+        const fy = (-projVec.y * 0.5 + 0.5) * viewH;
+        if (fx >= 44 && fx <= viewW - 44 && fy >= 42 && fy <= viewH - 58) {
+          fVis = true;
+          factoryPill.style.transform = `translate(18%, -42%) translate(${fx.toFixed(1)}px, ${fy.toFixed(1)}px)`;
+        }
+      }
+      factoryPill.classList.toggle("is-hidden", !fVis);
+      factoryPill.setAttribute("aria-hidden", String(!fVis));
+      factoryPill.tabIndex = fVis ? 0 : -1;
     }
 
     renderer.render(scene, camera);
@@ -1084,8 +1170,23 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     lastX = e.clientX;
     lastY = e.clientY;
     dragDistance += Math.hypot(dx, dy);
+    if (dragDistance > 4) cameraLocked = true;
     camState.targetLon = ((camState.targetLon - dx * 0.34 + 540) % 360) - 180;
     camState.targetLat = THREE.MathUtils.clamp(camState.targetLat + dy * 0.28, -68, 72);
+    requestSingleRender();
+  };
+
+  const onWheel = (e) => {
+    e.preventDefault();
+    cameraLocked = true;
+    const delta = e.deltaY > 0 ? 0.26 : -0.26;
+    const nextDist = THREE.MathUtils.clamp(camState.targetDist + delta, 1.58, 4.2);
+    camState.targetDist = nextDist;
+    if (delta < 0 && nextDist <= 1.78 && !detailOverlayOpen) {
+      const nearest = findNearestPlaceToCamera();
+      focusPlaceInternal(nearest, { openDetail: true });
+      return;
+    }
     requestSingleRender();
   };
 
@@ -1117,11 +1218,26 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
           }
         }
       }
+      if (clickableFactoryMeshes.length) {
+        const facHits = raycaster.intersectObjects(clickableFactoryMeshes, false);
+        if (facHits.length > 0) {
+          const facCode = facHits[0].object.userData?.placeCode || `FACTORY:${activeCorridor.origin}`;
+          focusPlaceInternal(facCode, { openDetail: true });
+          if (onSelectPort) {
+            const op = MARITIME_PORTS[activeCorridor.origin] || MARITIME_PORTS.INNSA;
+            onSelectPort({ ...op, code: facCode, role: "factory", name: op.factoryName || "Factory Dispatch" });
+          }
+          return;
+        }
+      }
       if (onSelectPort) {
         const hits = raycaster.intersectObjects(clickablePins, false);
         if (hits.length > 0) {
           const code = hits[0].object.userData?.portCode;
-          if (code && MARITIME_PORTS[code]) onSelectPort(MARITIME_PORTS[code]);
+          if (code && MARITIME_PORTS[code]) {
+            focusPlaceInternal(code, { openDetail: true });
+            onSelectPort(MARITIME_PORTS[code]);
+          }
         }
       }
     }
@@ -1164,6 +1280,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     renderer.domElement.removeEventListener("pointermove", onPointerMove);
     renderer.domElement.removeEventListener("pointerup", onPointerUp);
     renderer.domElement.removeEventListener("pointercancel", onPointerCancel);
+    renderer.domElement.removeEventListener("wheel", onWheel);
     renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
     containerEl.removeEventListener("pointerenter", onPointerEnter);
     containerEl.removeEventListener("pointerleave", onPointerLeave);
@@ -1196,6 +1313,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   renderer.domElement.addEventListener("pointermove", onPointerMove);
   renderer.domElement.addEventListener("pointerup", onPointerUp);
   renderer.domElement.addEventListener("pointercancel", onPointerCancel);
+  renderer.domElement.addEventListener("wheel", onWheel, { passive: false });
   renderer.domElement.addEventListener("webglcontextlost", onContextLost);
   containerEl.addEventListener("pointerenter", onPointerEnter);
   containerEl.addEventListener("pointerleave", onPointerLeave);
@@ -1256,11 +1374,36 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     },
     focusStage(stageIdx) {
       focusStageIdx = typeof stageIdx === "number" ? stageIdx : null;
+      cameraLocked = true;
+      const oPort = MARITIME_PORTS[activeCorridor.origin] || MARITIME_PORTS.INNSA;
+      const dPort = MARITIME_PORTS[activeCorridor.dest] || MARITIME_PORTS.NLRTM;
+      if (stageIdx === 0 || stageIdx === 1) focusedPlaceCode = `FACTORY:${oPort.code}`;
+      else if (stageIdx === 2 || stageIdx === 3) focusedPlaceCode = oPort.code;
+      else if (stageIdx === 4) focusedPlaceCode = routeMode === "reroute" ? "CAPE" : "SUEZ";
+      else if (stageIdx === 5 || stageIdx === 6) focusedPlaceCode = dPort.code;
       const f = getTargetFocus(activeCorridor, routeMode, focusStageIdx);
       camState.targetLat = f.lat;
       camState.targetLon = f.lon;
       if (typeof f.dist === "number") camState.targetDist = f.dist;
       requestSingleRender();
+    },
+    focusPlace(placeCode, opts = {}) {
+      focusPlaceInternal(placeCode, opts);
+    },
+    zoomOutToEarth() {
+      detailOverlayOpen = false;
+      focusedPlaceCode = null;
+      cameraLocked = false;
+      const f = getTargetFocus(activeCorridor, routeMode, null);
+      camState.targetLat = f.lat;
+      camState.targetLon = f.lon;
+      camState.targetDist = Math.max(2.75, f.dist);
+      if (onZoomDetailChange) onZoomDetailChange({ open: false, placeCode: null, reason: "zoom-out" });
+      requestSingleRender();
+    },
+    setDetailOverlayOpen(isOpen) {
+      detailOverlayOpen = Boolean(isOpen);
+      if (!detailOverlayOpen) requestSingleRender();
     },
     setShowAllFleet(val) {
       showAllFleet = Boolean(val);
@@ -1268,23 +1411,42 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       requestSingleRender();
     },
     zoom(delta) {
-      camState.targetDist = THREE.MathUtils.clamp(camState.targetDist + delta, 2.05, 4.4);
+      cameraLocked = true;
+      const nextDist = THREE.MathUtils.clamp(camState.targetDist + delta, 1.58, 4.2);
+      camState.targetDist = nextDist;
+      if (delta < 0 && nextDist <= 1.78 && !detailOverlayOpen) {
+        const nearest = findNearestPlaceToCamera();
+        focusPlaceInternal(nearest, { openDetail: true });
+        return;
+      }
+      if (delta > 0 && detailOverlayOpen) {
+        detailOverlayOpen = false;
+        camState.targetDist = 2.45;
+        if (onZoomDetailChange) onZoomDetailChange({ open: false, placeCode: null, reason: "zoom-out" });
+      }
       requestSingleRender();
     },
     resetView() {
+      detailOverlayOpen = false;
+      focusedPlaceCode = null;
+      cameraLocked = false;
       focusStageIdx = null;
       const f = getTargetFocus(activeCorridor, routeMode, null);
       camState.targetLat = f.lat;
       camState.targetLon = f.lon;
       camState.targetDist = f.dist;
+      if (onZoomDetailChange) onZoomDetailChange({ open: false, placeCode: null, reason: "reset" });
       requestSingleRender();
     },
     togglePause() {
       autoPaused = !autoPaused;
-      if (!autoPaused && !loopActive && !disposed) {
-        loopActive = true;
-        lastTime = performance.now();
-        rafId = requestAnimationFrame(tick);
+      if (!autoPaused) {
+        cameraLocked = false;
+        if (!loopActive && !disposed) {
+          loopActive = true;
+          lastTime = performance.now();
+          rafId = requestAnimationFrame(tick);
+        }
       }
       return autoPaused;
     },
@@ -1307,11 +1469,14 @@ export function updateActiveMaritimeGlobe(options) {
 
 export function controlActiveMaritimeGlobe(action, payload) {
   if (!activeGlobeHandle) return null;
-  if (action === "zoom-in") activeGlobeHandle.zoom(-0.35);
-  else if (action === "zoom-out") activeGlobeHandle.zoom(0.35);
+  if (action === "zoom-in") activeGlobeHandle.zoom(-0.38);
+  else if (action === "zoom-out") activeGlobeHandle.zoom(0.38);
   else if (action === "reset") activeGlobeHandle.resetView();
   else if (action === "toggle-pause") return activeGlobeHandle.togglePause();
   else if (action === "focus-stage") activeGlobeHandle.focusStage(payload);
+  else if (action === "focus-place") activeGlobeHandle.focusPlace(payload?.code ?? payload, payload?.opts || {});
+  else if (action === "zoom-out-earth") activeGlobeHandle.zoomOutToEarth();
+  else if (action === "set-detail-open") activeGlobeHandle.setDetailOverlayOpen(payload);
   else if (action === "toggle-fleet") activeGlobeHandle.setShowAllFleet(payload);
   return null;
 }
