@@ -1,43 +1,51 @@
 # ClearPort AI
 
-Zero-integration **Export Letter of Credit (UCP 600 / ISBP 821), Indian Customs (ICEGATE / RoDTEP / SOLAS VGM), Multi-Shipment Fleet Tracking & Live Port Intelligence OS** built for **Gemini 4 Sprints — Pune Edition (Dec 2026)**.
+**Catch export paperwork errors before banks freeze payment or ports fine your cargo.**
+
+ClearPort AI is a zero-integration **Export Document Audit, Indian Customs, Fleet Tracking & Live Port Intelligence platform** built for **Gemini 4 Sprints — Pune Edition (Dec 2026)**.
 
 - **Live Production App (Google Cloud Run · Mumbai):** https://clearport-dbsiezvekq-el.a.run.app
-- **Demo Video (1:56 HD, YouTube):** https://youtu.be/rs3K2dbnUtA
+- **Demo Video (1:57 HD, YouTube):** https://youtu.be/rs3K2dbnUtA
 - **License:** [Apache License 2.0](LICENSE)
+
+---
+
+## What Problem Does It Solve? (In Plain English)
+
+When an exporter ships goods internationally under a **Letter of Credit (LC)** — a bank's guarantee to pay *only if every shipping PDF matches word-for-word* — four documents must agree strictly: the **Letter of Credit**, **Commercial Invoice**, **Packing List**, and **Bill of Lading (B/L)** (the ocean carrier's cargo receipt).
+
+Under global banking law (**ICC UCP 600** / **ISBP 821**), a single mismatch — a 2-day late ship loading date, a missing material spec, a 140 kg container weight gap, or one missing sentence for India's **RoDTEP** export tax-rebate scheme — causes banks to refuse payment for **7–14 days**, charges **USD 375+** in amendment fees, forfeits **USD 1,425+** in government refunds, and triggers daily port storage fines (*demurrage & detention*).
 
 ---
 
 ## Why a 2-Layer Hybrid Architecture?
 
-Pure LLM wrappers hallucinate banking arithmetic, tolerance boundaries, and calendar-day shipment cutoffs — or fabricate fake Letter of Credit fields when handed a non-trade PDF. ClearPort AI strictly separates **multimodal perception & live web grounding** from **deterministic banking and customs verification**:
+Asking a plain AI chatbot *"does this invoice pass bank rules?"* fails in production — LLMs get cent-level math wrong, misread calendar cutoffs, and invent fake trade fields on blank or unrelated PDFs. ClearPort AI separates **perception** from **verification**:
 
-1. **Layer 1 — Multimodal Extraction, Live Search Grounding & AI Copilot (`backend/config.py`, `backend/extractor.py`, `backend/trade_intel.py`, `backend/copilot.py`):**
-   - Official `google-genai` Python SDK (**Interactions API**, `store=False` for zero banking-document retention).
-   - Configured via `GEMINI_MODEL` (running **`gemini-4-helium`** in production for fast, cost-efficient multimodal extraction and live search grounding, with automatic exponential backoff + fallback chain: **`gemini-4-hydrogen` → `gemini-3.5-flash-lite`**).
-   - **Non-Trade PDF Guard (`HTTP 422`):** Uploading a resume, blank document, or unrelated PDF returns a clear friendly rejection instead of invented fields or a 500 traceback.
-   - **Live Google Search Grounding** (`tools=[{"type": "google_search"}]`) retrieves real-time port congestion, Red Sea / Suez Canal advisories, backup port options, and 8-digit ITC-HS market/tariff/RoDTEP rules with HTTP(S)-validated citations.
-2. **Layer 2 — Deterministic Verification & Cost Engine (`backend/verifier.py`, `backend/report_pdf.py`):**
-   - Pure Python, **zero LLM calls**, exact `Decimal` math across **22 atomic UCP 600, ISBP 821, IMO SOLAS VGM, Incoterms 2020, and Indian Customs rules** with `PASS` / `FAIL` / `SKIPPED` proof traces.
-   - Closed-loop inline **Fix & Re-Verify** (`POST /api/reaudit`) and executive **ReportLab A4 PDF Export** (`POST /api/audit/report-pdf`).
+| Layer | Engine | What It Does | Key Safeguards |
+| :--- | :--- | :--- | :--- |
+| **Layer 1: Perception & Live Web Intel** | **Gemini 4 Helium** (`google-genai` Interactions API) | Extracts strict Pydantic v2 JSON from 1–6 raw shipping PDFs (`4.3s`); runs live Google Search for port disruptions & customs duties (`2.3s`); powers the upload-enabled AI Copilot. | `store=False` zero-retention privacy; `HTTP 422` Non-Trade PDF Guard; exponential backoff + fallback (`gemini-4-hydrogen` → `gemini-3.5-flash-lite`) on `429`/`503`. |
+| **Layer 2: Verification & Math** | **Pure Python** (22 atomic rules, `Decimal` math, zero LLM calls) | Cross-checks dates, cent-level amount tolerances (`+$0.01`), goods specs, container weights (`IMO SOLAS VGM`), ports, Incoterms, 8-digit `ITC-HS` product codes, and `RoDTEP` wording. | 100% reproducible `PASS` / `FAIL` / `SKIPPED` proof traces; inline **Fix & Re-Verify** (`POST /api/reaudit`); downloadable ReportLab A4 PDF (`POST /api/audit/report-pdf`). |
 
 ---
 
-## 2-Minute Judge Walkthrough (Every View Is Live — No Login Wall)
+## 60-Second Judge Walkthrough (Live — No Login Wall)
 
-1. **Overview (`/`):** Maritime hero with live **Shipment Overview** card (`Nhava Sheva → Rotterdam`, `5 Active Fleet Shipments · $952,900`, `2 Needs Action`), clickable **7-Stage Factory-to-Bank Progress** bar, and an app-wide **Exporter / Importer / CHA / Forwarder / Banker** role selector.
-2. **Fleet & Track (`/tracker`):**
-   - Switch across 5 active multi-corridor shipments (`INNSA→NLRTM`, `INMUN→DEHAM`, `INNSA→AEDXB`, `INMUN→USNYC`, `INMAA→SGSIN`) on an interactive **3D Orbital Fleet Globe** (`three-scenes.js`, GPU idle-sleep via `IntersectionObserver`).
-   - Click any port pin (e.g., **`INNSA`**) to zoom smoothly into **real Esri Satellite imagery** (`tactical-map.js` — watermark-free Esri `World_Imagery` + dark Radar toggle, numbered terminal markers, AIS vessel tracks, and Direct Port Entry savings).
-   - Click any of the **7 stages** (e.g., **`2. Factory → Port`**) to expand operational checklists (ISPM-15, GST E-Way Bill, LUT RFD-11) and the live **SOLAS VGM 140 kg Weight Mismatch** alert card.
-3. **Document Audit & Closed-Loop Fix (`/workbench`):**
-   - Guests can immediately drag-and-drop **1–6 PDFs** (`POST /api/audit`, zero sign-in required) or click **`Re-Scan 4 Sample PDFs Live`**.
-   - Catches **5 atomic discrepancies** across the bundled 4-PDF Pune export packet (`$1,800` immediate exposure): `UCP-001` late B/L (+2 days), `UCP-005` missing `Grade EN24, Heat Treated`, `UCP-006A` 140 kg gross weight variance, `IND-001` HS `8483.10.91` vs `8483.10.99`, and `IND-002` missing RoDTEP clause.
-   - Open **`Fix & Re-Verify`** → **`Auto-Fill Compliant Values`** → **`Re-Verify Shipment`** (`POST /api/reaudit`) to flip status live from **`Bank Rejection Risk`** to **`Bank-Ready` (`22/22 checks passed`)**, copy the SWIFT MT707 / CHA amendment notice, or click **`Download PDF Report`**.
-4. **Ports & Delay Exposure (`/ports`):** Slide **Estimated Delay** to model exact INR/USD demurrage, detention, and LC delay exposure (`₹1,74,511` at 5 days), then click **`Check Live Route Conditions`** (`POST /api/trade-intel/route`) for real Google Search port disruption alerts and backup port routing.
-5. **Cost Savings & Insurance (`/savings`):** Filter actionable savings cards (`Bank & LC`, `Customs & RoDTEP`, `Ports & Freight`, `Insurance & Terms`), inspect the interactive **Incoterms 2020** 7-stage risk bar (`EXW`–`DDP`) + 110% CIF cover calculator, and run **`Run Insurance & HS Check`** (`POST /api/trade-intel/advisory`).
-6. **Personal Workspace & Multimodal AI Copilot (`/workspace` + `Ask ClearPort AI`):** Sign in (or click **`Instant Demo Sign In`**) for persistent SQLite saved audits, role tailoring, DPDP JSON export / account deletion, and a floating **ClearPort AI Copilot** with direct PDF/image upload, voice input, and optional live web search.
-7. **Developers & Architecture (`/developers`, `/rules`, `/documents`, `/api-console`):** Test cent-level `Decimal` precision (`+$0.01` over LC tolerance), inspect SHA-256 PDF digests, or test every REST endpoint directly.
+Open **https://clearport-dbsiezvekq-el.a.run.app** — every view runs live without signing in:
+
+1. **Overview (`/`):** Live fleet status (**5 Active Shipments · USD 952,900**, **2 Needs Action**), clickable **7-Stage Factory-to-Bank** timeline, and a role switcher (**Exporter / Importer / Customs Agent / Freight Forwarder / Banker**).
+2. **Fleet & Satellite Tracker (`/tracker`):**
+   - Switch across 5 global shipments (**Mumbai → Rotterdam**, **Mundra → Hamburg**, **Mumbai → Dubai**, **Mundra → New York**, **Chennai → Singapore**) on an interactive **3D Orbital Globe** (`three-scenes.js`, GPU idle-sleep via `IntersectionObserver`).
+   - Click any port pin (e.g., **`INNSA`** — Mumbai's Nhava Sheva port) to zoom into **real Esri Satellite imagery** (`tactical-map.js` — Satellite + Dark Radar toggle, vessel tracks, customs gates, and Direct Port Entry savings).
+   - Click any of the **7 stages** (e.g., **`2. Factory → Port`**) to expand operational checklists and view the live **140 kg SOLAS container-weight mismatch** alert.
+3. **Document Audit & Instant Fix Loop (`/workbench`):**
+   - Drag-and-drop **1–6 PDFs** (`POST /api/audit`) or click **`Re-Scan 4 Sample PDFs Live`** on the bundled Pune → Rotterdam export packet.
+   - Immediately catches all **5 planted errors (USD 1,800 immediate risk)**: `UCP-001` ship loaded 2 days late, `UCP-005` missing `"Grade EN24, Heat Treated"` spec, `UCP-006A` 140 kg weight conflict, `IND-001` mismatched 8-digit customs product code (`8483.10.91` vs `8483.10.99`), and `IND-002` missing Indian RoDTEP tax-rebate clause.
+   - Click **`Fix & Re-Verify`** → **`Auto-Fill Compliant Values`** → **`Re-Verify Shipment`** (`POST /api/reaudit`) to flip status live from **`Bank Rejection Risk`** to **`Bank-Ready` (`22/22 checks passed`)**, copy the bank amendment draft, or click **`Download PDF Report`**.
+4. **Ports & Delay Fines Calculator (`/ports`):** Slide **Estimated Delay** to calculate exact daily port storage and container fines (**INR 1,74,511** at 5 days), then click **`Check Live Route Conditions`** (`POST /api/trade-intel/route`) for real Google Search disruption alerts and backup port routing.
+5. **Cost Savings & Shipping Contracts (`/savings`):** Filter savings playbooks, inspect the interactive **Incoterms 2020** (`EXW`–`DDP`) risk-transfer bar + 110% marine insurance calculator, and run **`Run Insurance & HS Check`** (`POST /api/trade-intel/advisory`).
+6. **Personal Workspace & Multimodal AI Copilot (`/workspace` + `Ask ClearPort AI`):** Optional 1-click **`Instant Demo Sign In`** (zero-cost SQLite auth with `scrypt` + SHA-256 `HttpOnly`/`Secure` cookies, saved audit history, and Indian DPDP export/delete controls) plus a floating **AI Trade Copilot** with direct PDF/image upload, voice input, and optional live web search.
+7. **Developers & Architecture (`/developers`, `/rules`, `/documents`, `/api-console`):** Test cent-level `Decimal` precision (`+$0.01` over LC tolerance), inspect SHA-256 PDF digests, or run every REST endpoint directly.
 
 ---
 
