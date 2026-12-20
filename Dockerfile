@@ -20,8 +20,9 @@ COPY sample_data/ ./sample_data/
 # Ensure bundled sample PDFs exist in the image
 RUN python sample_data/generate_samples.py
 
-# Run as non-root user for Cloud Run hardening
-RUN useradd --create-home --shell /bin/bash appuser && \
+# Run as non-root user for Cloud Run hardening (ensure writable SQLite data/ directory)
+RUN mkdir -p /app/data && \
+    useradd --create-home --shell /bin/bash appuser && \
     chown -R appuser:appuser /app
 USER appuser
 
