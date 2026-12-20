@@ -3,7 +3,7 @@
 Zero-integration **Export Letter of Credit (UCP 600 / ISBP 821), Indian Customs (ICEGATE / RoDTEP / SOLAS VGM), Multi-Shipment Fleet Tracking & Live Port Intelligence OS** built for **Gemini 4 Sprints — Pune Edition (Dec 2026)**.
 
 - **Live Production App (Google Cloud Run · Mumbai):** https://clearport-dbsiezvekq-el.a.run.app
-- **Demo Video (1:56 HD):** https://drive.google.com/file/d/1tux01yn3_db7rvY0WMB5lWgpl-Pz5Rnp/view?usp=sharing
+- **Demo Video (1:56 HD, YouTube):** https://youtu.be/rs3K2dbnUtA
 - **License:** [Apache License 2.0](LICENSE)
 
 ---
