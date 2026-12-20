@@ -1,20 +1,15 @@
 /**
- * ClearPort — Cinema-Grade Sci-Fi Three.js Maritime Command Scenes (Dynamically Lazy-Loaded)
+ * ClearPort — Lightweight 3D Orbital Maritime Globe (Dynamically Lazy-Loaded)
  *
  * Built on locally vendored Three.js r160 (`/vendor/three.module.min.js`) with zero external CDN
- * dependencies, custom GLSL Fresnel atmospheric shaders, procedural 2048x1024 night-telemetry Earth
- * & specular ocean textures, multi-shipment orbital fleet overlay, holographic CAD 40ft ISO 45G1
- * container digital twin with volumetric laser SOLAS VGM scanner, strict GPU disposal
+ * dependencies, custom GLSL Fresnel atmospheric rim, crisp cartographic Earth textures,
+ * multi-shipment orbital fleet overlay, IntersectionObserver GPU idle-sleep, strict GPU disposal
  * (`forceContextLoss` + `dispose`), `webglcontextlost` recovery, coalesced ResizeObserver updates,
- * on-demand reduced-motion rendering, keyboard/pause a11y, and automatic HTML fallback:
- *
- * 1. `mountMaritimeGlobe`  — Sci-Fi Orbital Maritime & Fleet Command Globe (`/tracker` & `/ports`).
- * 2. `mountContainerTwin`  — Holographic CAD 40ft ISO Container & Laser VGM Twin (`/tracker`).
+ * on-demand reduced-motion rendering, keyboard/pause a11y, and automatic HTML fallback.
  */
 
 import * as THREE from "/vendor/three.module.min.js";
-import { FACTORY_ROAD_ROUTES, MARITIME_PORTS, resolveActiveCorridor } from "/corridors.js?v=20261220f";
-import { createLocalDioramaController, disposeLocalEnvForRenderer } from "/local-diorama.js?v=20261220f";
+import { FACTORY_ROAD_ROUTES, MARITIME_PORTS, resolveActiveCorridor } from "/corridors.js?v=20261220h";
 
 // ---------------------------------------------------------------------------
 // Shared Lifecycle Registry & Persistent Camera State
@@ -22,10 +17,8 @@ import { createLocalDioramaController, disposeLocalEnvForRenderer } from "/local
 
 const activeHandles = new Set();
 let activeGlobeHandle = null;
-let activeContainerHandle = null;
 
 const savedGlobeCamera = { lat: 21, lon: 42, dist: 2.95 };
-const savedContainerCamera = { theta: 0.62, phi: 1.08, radius: 5.85 };
 
 function prefersReducedMotion() {
   return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -57,8 +50,7 @@ function createSafeRenderer(containerEl, ariaLabel) {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.enabled = false;
   renderer.domElement.style.width = "100%";
   renderer.domElement.style.height = "100%";
   renderer.domElement.style.display = "block";
@@ -123,7 +115,6 @@ export function unmountAllThreeScenes() {
   }
   activeHandles.clear();
   activeGlobeHandle = null;
-  activeContainerHandle = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -493,7 +484,6 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   const onSelectPort = typeof options.onSelectPort === "function" ? options.onSelectPort : null;
   const onSelectShipment = typeof options.onSelectShipment === "function" ? options.onSelectShipment : null;
   const onZoomDetailChange = typeof options.onZoomDetailChange === "function" ? options.onZoomDetailChange : null;
-  const onSelectLocalLandmark = typeof options.onSelectLocalLandmark === "function" ? options.onSelectLocalLandmark : null;
 
   let activeCorridor = resolveActiveCorridor(originStr, destStr);
   containerEl.textContent = "";
@@ -518,14 +508,9 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   labelLayer.className = "three-label-layer";
   containerEl.appendChild(labelLayer);
 
-  // Smooth atmospheric cloud-mist transition veil for silky Earth <-> Local 3D dives
-  const diveVeil = document.createElement("div");
-  diveVeil.className = "local-dive-veil";
-  diveVeil.setAttribute("aria-hidden", "true");
-  containerEl.appendChild(diveVeil);
   let transitionSeq = 0;
   let transitionTimers = [];
-  let transitionPhase = "idle"; // "idle" | "diving" | "switching" | "rising"
+  let transitionPhase = "idle"; // "idle" | "diving"
   let transitionTargetPlace = null;
 
   function clearDiveTimers() {
@@ -538,7 +523,6 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     transitionSeq++;
     transitionPhase = "idle";
     transitionTargetPlace = null;
-    diveVeil.classList.remove("is-active");
   }
 
   const scene = new THREE.Scene();
@@ -760,7 +744,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   let cameraLocked = false;
   let focusedPlaceCode = null;
   let detailOverlayOpen = false;
-  let localDiorama = null;
+  let isInViewport = true;
   let pointerInside = false;
   let disposed = false;
   let rafId = 0;
@@ -817,51 +801,13 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     factoryPill.tabIndex = -1;
   }
 
-  function activateLocalDiorama(placeCode) {
-    if (!placeCode || disposed) return;
-    if (localDiorama && localDiorama.placeCode === placeCode) {
-      detailOverlayOpen = true;
-      hideGlobePills();
-      requestSingleRender();
-      return;
-    }
-    if (localDiorama) {
-      localDiorama.dispose();
-      localDiorama = null;
-    }
-    detailOverlayOpen = true;
-    hideGlobePills();
-    localDiorama = createLocalDioramaController({
-      placeCode,
-      renderer,
-      labelLayer,
-      reducedMotion: reduced,
-      onSelectLandmark: (landmarkId) => {
-        if (onSelectLocalLandmark) onSelectLocalLandmark(landmarkId);
-      },
-      onRequestExitToEarth: () => {
-        if (handle) handle.zoomOutToEarth();
-      },
-    });
-    requestSingleRender();
-  }
-
-  function deactivateLocalDiorama() {
-    detailOverlayOpen = false;
-    if (localDiorama) {
-      localDiorama.dispose();
-      localDiorama = null;
-    }
-    requestSingleRender();
-  }
-
   function focusPlaceInternal(placeCode, { openDetail = true } = {}) {
     cameraLocked = true;
     focusedPlaceCode = placeCode;
     const coords = getPlaceCoords(placeCode);
     camState.targetLat = coords.lat;
     camState.targetLon = coords.lon;
-    camState.targetDist = openDetail ? 1.38 : 2.15;
+    camState.targetDist = openDetail ? 1.52 : 2.15;
 
     if (!openDetail) {
       cancelTransition();
@@ -869,8 +815,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       return;
     }
 
-    // Prevent trackpad scroll-in or rapid clicks from starving an active transition to the same place
-    if ((transitionPhase === "diving" || transitionPhase === "switching") && transitionTargetPlace === placeCode) {
+    if (transitionPhase === "diving" && transitionTargetPlace === placeCode) {
       return;
     }
 
@@ -878,61 +823,27 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     const mySeq = ++transitionSeq;
     transitionTargetPlace = placeCode;
 
-    if (reduced) {
+    if (reduced || detailOverlayOpen) {
       transitionPhase = "idle";
       transitionTargetPlace = null;
-      activateLocalDiorama(placeCode);
+      detailOverlayOpen = true;
+      hideGlobePills();
       if (onZoomDetailChange) onZoomDetailChange({ open: true, placeCode, reason: "click" });
       return;
     }
 
-    if (detailOverlayOpen && localDiorama) {
-      // Smooth atmospheric crossfade when switching between two 3D Local Worlds (e.g. Expressway <-> Port)
-      transitionPhase = "switching";
-      diveVeil.classList.add("is-active");
-      transitionTimers.push(
-        setTimeout(() => {
-          if (disposed || mySeq !== transitionSeq) return;
-          activateLocalDiorama(placeCode);
-          if (onZoomDetailChange) onZoomDetailChange({ open: true, placeCode, reason: "switch" });
-          transitionTimers.push(
-            setTimeout(() => {
-              if (!disposed && mySeq === transitionSeq) {
-                diveVeil.classList.remove("is-active");
-                transitionPhase = "idle";
-                transitionTargetPlace = null;
-              }
-            }, 60)
-          );
-        }, 260)
-      );
-      return;
-    }
-
-    // Silky 520ms Orbital Earth Dive -> Cloud Mist Veil -> Settle gently into Local 3D World!
+    // Smooth 340ms orbital camera glide toward selected hub -> opens real Satellite Operations Map
     transitionPhase = "diving";
     requestSingleRender();
     transitionTimers.push(
       setTimeout(() => {
         if (disposed || mySeq !== transitionSeq) return;
-        diveVeil.classList.add("is-active");
-      }, 210)
-    );
-    transitionTimers.push(
-      setTimeout(() => {
-        if (disposed || mySeq !== transitionSeq) return;
-        activateLocalDiorama(placeCode);
+        transitionPhase = "idle";
+        transitionTargetPlace = null;
+        detailOverlayOpen = true;
+        hideGlobePills();
         if (onZoomDetailChange) onZoomDetailChange({ open: true, placeCode, reason: "click" });
-        transitionTimers.push(
-          setTimeout(() => {
-            if (!disposed && mySeq === transitionSeq) {
-              diveVeil.classList.remove("is-active");
-              transitionPhase = "idle";
-              transitionTargetPlace = null;
-            }
-          }, 70)
-        );
-      }, 520)
+      }, 340)
     );
   }
 
@@ -1189,11 +1100,6 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   const sortedPins = [...pinMeta];
 
   function renderFrame(now, dt) {
-    // Render realistic golden-hour 3D Local Digital Twin inside the SAME single WebGL canvas
-    if (detailOverlayOpen && localDiorama) {
-      localDiorama.render(renderer, now, dt, viewW, viewH, autoPaused);
-      return;
-    }
     if (detailOverlayOpen) return;
 
     const focusInside = containerEl.contains(document.activeElement);
@@ -1338,11 +1244,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     lastX = e.clientX;
     lastY = e.clientY;
     dragDistance += Math.hypot(dx, dy);
-    if (detailOverlayOpen && localDiorama) {
-      localDiorama.orbitBy(dx, dy);
-      requestSingleRender();
-      return;
-    }
+    if (detailOverlayOpen) return;
     if (dragDistance > 4) cameraLocked = true;
     camState.targetLon = ((camState.targetLon - dx * 0.34 + 540) % 360) - 180;
     camState.targetLat = THREE.MathUtils.clamp(camState.targetLat + dy * 0.28, -68, 72);
@@ -1351,18 +1253,13 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
 
   const onWheel = (e) => {
     e.preventDefault();
-    if (transitionPhase === "rising" || transitionPhase === "switching") return;
+    if (detailOverlayOpen) return;
     if (transitionPhase === "diving") {
       if (e.deltaY > 0) {
         cancelTransition();
         camState.targetDist = Math.min(4.2, camState.dist + 0.35);
         requestSingleRender();
       }
-      return;
-    }
-    if (detailOverlayOpen && localDiorama) {
-      localDiorama.zoomBy(e.deltaY > 0 ? 4.2 : -4.2);
-      requestSingleRender();
       return;
     }
     cameraLocked = true;
@@ -1436,13 +1333,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   const onPointerLeave = () => { pointerInside = false; };
 
   const onKeyDown = (e) => {
-    if (detailOverlayOpen && localDiorama) {
-      if (e.key === "ArrowLeft") { e.preventDefault(); localDiorama.orbitBy(36, 0); requestSingleRender(); }
-      else if (e.key === "ArrowRight") { e.preventDefault(); localDiorama.orbitBy(-36, 0); requestSingleRender(); }
-      else if (e.key === "ArrowUp") { e.preventDefault(); localDiorama.orbitBy(0, 24); requestSingleRender(); }
-      else if (e.key === "ArrowDown") { e.preventDefault(); localDiorama.orbitBy(0, -24); requestSingleRender(); }
-      return;
-    }
+    if (detailOverlayOpen) return;
     const step = 10;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
@@ -1472,6 +1363,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     cancelAnimationFrame(rafId);
     cancelAnimationFrame(resizeRafId);
     resizeObserver.disconnect();
+    intersectionObserver?.disconnect();
     renderer.domElement.removeEventListener("pointerdown", onPointerDown);
     renderer.domElement.removeEventListener("pointermove", onPointerMove);
     renderer.domElement.removeEventListener("pointerup", onPointerUp);
@@ -1481,11 +1373,6 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     containerEl.removeEventListener("pointerenter", onPointerEnter);
     containerEl.removeEventListener("pointerleave", onPointerLeave);
     containerEl.removeEventListener("keydown", onKeyDown);
-    if (localDiorama) {
-      localDiorama.dispose();
-      localDiorama = null;
-    }
-    disposeLocalEnvForRenderer(renderer);
     disposeObject3D(scene, hoistedRouteGeos, hoistedRouteMats);
     for (const g of hoistedRouteGeos) g.dispose();
     const seenM = new Set();
@@ -1497,7 +1384,6 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     }
     if (renderer.domElement.parentNode) renderer.domElement.parentNode.removeChild(renderer.domElement);
     if (labelLayer.parentNode) labelLayer.parentNode.removeChild(labelLayer);
-    if (diveVeil.parentNode) diveVeil.parentNode.removeChild(diveVeil);
     if (handle) {
       activeHandles.delete(handle);
       if (activeGlobeHandle === handle) activeGlobeHandle = null;
@@ -1542,13 +1428,25 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
   });
   resizeObserver.observe(containerEl);
 
+  const intersectionObserver =
+    typeof IntersectionObserver !== "undefined"
+      ? new IntersectionObserver(
+          (entries) => {
+            isInViewport = Boolean(entries[0]?.isIntersecting);
+            if (isInViewport && !detailOverlayOpen) requestSingleRender();
+          },
+          { threshold: 0.05 }
+        )
+      : null;
+  intersectionObserver?.observe(containerEl);
+
   rebuildRoutes(originStr, destStr, routeMode, riskLevel, true, focusStageIdx);
 
   let lastTime = performance.now();
   function tick(now) {
     if (disposed || !loopActive) return;
     rafId = requestAnimationFrame(tick);
-    if (document.hidden) {
+    if (document.hidden || !isInViewport || detailOverlayOpen) {
       lastTime = now;
       return;
     }
@@ -1598,70 +1496,24 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       focusPlaceInternal(placeCode, opts);
     },
     zoomOutToEarth() {
-      if (transitionPhase === "rising") return;
-      clearDiveTimers();
-      const mySeq = ++transitionSeq;
+      cancelTransition();
+      detailOverlayOpen = false;
+      focusedPlaceCode = null;
+      cameraLocked = false;
       const f = getTargetFocus(activeCorridor, routeMode, null);
-
-      const finishReturn = () => {
-        if (disposed || mySeq !== transitionSeq) return;
-        deactivateLocalDiorama();
-        focusedPlaceCode = null;
-        cameraLocked = false;
-        camState.dist = reduced ? Math.max(2.75, f.dist) : 1.56;
-        camState.targetLat = f.lat;
-        camState.targetLon = f.lon;
-        camState.targetDist = Math.max(2.75, f.dist);
-        if (onZoomDetailChange) onZoomDetailChange({ open: false, placeCode: null, reason: "zoom-out" });
-        requestSingleRender();
-        transitionTimers.push(
-          setTimeout(() => {
-            if (!disposed && mySeq === transitionSeq) {
-              diveVeil.classList.remove("is-active");
-              transitionPhase = "idle";
-              transitionTargetPlace = null;
-            }
-          }, 60)
-        );
-      };
-
-      if (reduced || !detailOverlayOpen || !localDiorama) {
-        transitionPhase = "idle";
-        transitionTargetPlace = null;
-        diveVeil.classList.remove("is-active");
-        finishReturn();
-        return;
-      }
-
-      // Smooth drone ascent + atmospheric cloud veil -> Orbital Earth graceful pull-back
-      transitionPhase = "rising";
-      transitionTargetPlace = null;
-      localDiorama.startPullOutAscent();
-      diveVeil.classList.add("is-active");
-      transitionTimers.push(setTimeout(finishReturn, 290));
+      camState.dist = reduced ? Math.max(2.75, f.dist) : 1.78;
+      camState.targetLat = f.lat;
+      camState.targetLon = f.lon;
+      camState.targetDist = Math.max(2.75, f.dist);
+      if (onZoomDetailChange) onZoomDetailChange({ open: false, placeCode: null, reason: "zoom-out" });
+      requestSingleRender();
     },
-    setDetailOverlayOpen(isOpen, placeCode = null) {
-      if (isOpen && placeCode) {
-        activateLocalDiorama(placeCode);
-      } else if (!isOpen) {
-        cancelTransition();
-        deactivateLocalDiorama();
-      } else {
-        detailOverlayOpen = Boolean(isOpen);
-        if (!detailOverlayOpen) requestSingleRender();
-      }
-    },
-    focusLocalLandmark(landmarkId) {
-      if (localDiorama) {
-        localDiorama.focusLandmark(landmarkId);
-        requestSingleRender();
-      }
-    },
-    setLocalPov(povMode) {
-      if (localDiorama) {
-        localDiorama.setPovMode(povMode);
-        requestSingleRender();
-      }
+    setDetailOverlayOpen(isOpen) {
+      const next = Boolean(isOpen);
+      if (!next) cancelTransition();
+      detailOverlayOpen = next;
+      if (detailOverlayOpen) hideGlobePills();
+      else requestSingleRender();
     },
     setShowAllFleet(val) {
       showAllFleet = Boolean(val);
@@ -1669,18 +1521,13 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
       requestSingleRender();
     },
     zoom(delta) {
-      if (transitionPhase === "rising" || transitionPhase === "switching") return;
+      if (detailOverlayOpen) return;
       if (transitionPhase === "diving") {
         if (delta > 0) {
           cancelTransition();
           camState.targetDist = Math.min(4.2, camState.dist + delta);
           requestSingleRender();
         }
-        return;
-      }
-      if (detailOverlayOpen && localDiorama) {
-        localDiorama.zoomBy(delta * 14);
-        requestSingleRender();
         return;
       }
       cameraLocked = true;
@@ -1695,7 +1542,7 @@ export function mountMaritimeGlobe(containerEl, options = {}) {
     },
     resetView() {
       cancelTransition();
-      deactivateLocalDiorama();
+      detailOverlayOpen = false;
       focusedPlaceCode = null;
       cameraLocked = false;
       focusStageIdx = null;
@@ -1745,877 +1592,10 @@ export function controlActiveMaritimeGlobe(action, payload) {
   else if (action === "focus-place") activeGlobeHandle.focusPlace(payload?.code ?? payload, payload?.opts || {});
   else if (action === "zoom-out-earth") activeGlobeHandle.zoomOutToEarth();
   else if (action === "set-detail-open") {
-    if (payload && typeof payload === "object") activeGlobeHandle.setDetailOverlayOpen(payload.open, payload.placeCode);
-    else activeGlobeHandle.setDetailOverlayOpen(payload);
-  }
-  else if (action === "local-focus") activeGlobeHandle.focusLocalLandmark(payload);
-  else if (action === "local-pov") activeGlobeHandle.setLocalPov(payload);
-  else if (action === "toggle-fleet") activeGlobeHandle.setShowAllFleet(payload);
-  return null;
-}
-
-// ---------------------------------------------------------------------------
-// SCENE 2: Holographic CAD 40ft ISO Container & Laser VGM Twin (`/tracker`)
-// ---------------------------------------------------------------------------
-
-let cachedCadFloorCanvas = null;
-
-function buildCadFloorCanvas() {
-  if (cachedCadFloorCanvas) return cachedCadFloorCanvas;
-  const size = 1024;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  const cx = size / 2;
-  const cy = size / 2;
-
-  ctx.clearRect(0, 0, size, size);
-
-  // Obsidian radial telemetry vignette
-  const bg = ctx.createRadialGradient(cx, cy, 40, cx, cy, size * 0.49);
-  bg.addColorStop(0, "rgba(14, 165, 233, 0.16)");
-  bg.addColorStop(0.35, "rgba(6, 21, 41, 0.72)");
-  bg.addColorStop(0.75, "rgba(2, 11, 24, 0.35)");
-  bg.addColorStop(1, "rgba(2, 11, 24, 0)");
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, size, size);
-
-  // Fine CAD blueprint sub-grid clipped to circle
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, size * 0.46, 0, Math.PI * 2);
-  ctx.clip();
-  ctx.strokeStyle = "rgba(56, 189, 248, 0.085)";
-  ctx.lineWidth = 1;
-  for (let i = 0; i <= size; i += 32) {
-    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, size); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(size, i); ctx.stroke();
-  }
-  ctx.restore();
-
-  // Concentric radar range rings
-  [0.18, 0.30, 0.41, 0.46].forEach((rf, idx) => {
-    ctx.strokeStyle = idx === 3 ? "rgba(56, 189, 248, 0.42)" : "rgba(56, 189, 248, 0.22)";
-    ctx.lineWidth = idx === 3 ? 2 : 1.25;
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * rf, 0, Math.PI * 2);
-    ctx.stroke();
-  });
-
-  // 72 compass degree ticks around outer ring
-  for (let i = 0; i < 72; i++) {
-    const a = (i / 72) * Math.PI * 2;
-    const major = i % 6 === 0;
-    const r0 = size * 0.46;
-    const r1 = r0 - (major ? 18 : 8);
-    ctx.strokeStyle = major ? "rgba(125, 211, 252, 0.65)" : "rgba(56, 189, 248, 0.28)";
-    ctx.lineWidth = major ? 2 : 1;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
-    ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
-    ctx.stroke();
-  }
-
-  cachedCadFloorCanvas = canvas;
-  return canvas;
-}
-
-function buildContainerStencilCanvas(containerNo, docsClean) {
-  const w = 1024;
-  const h = 384;
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-
-  ctx.fillStyle = docsClean ? "#053328" : "#072040";
-  ctx.fillRect(0, 0, w, h);
-
-  // Corrugated steel vertical ribs
-  for (let x = 24; x < w - 24; x += 26) {
-    ctx.fillStyle = "rgba(255, 255, 255, 0.065)";
-    ctx.fillRect(x, 18, 10, h - 36);
-    ctx.fillStyle = "rgba(0, 0, 0, 0.24)";
-    ctx.fillRect(x + 10, 18, 8, h - 36);
-  }
-
-  // Top & Bottom Structural Rails
-  ctx.fillStyle = docsClean ? "#047857" : "#0c3a6e";
-  ctx.fillRect(0, 0, w, 24);
-  ctx.fillRect(0, h - 24, w, 24);
-
-  // Cyan / Emerald Telemetry Accent Stripe
-  ctx.fillStyle = docsClean ? "#10b981" : "#38bdf8";
-  ctx.fillRect(28, 42, 16, h - 84);
-
-  // Crisp Stenciled ISO 45G1 Markings
-  ctx.fillStyle = "rgba(248, 250, 252, 0.92)";
-  ctx.font = "700 44px 'JetBrains Mono', monospace";
-  ctx.fillText(String(containerNo || "MSKU 904821 4").slice(0, 18), 64, 108);
-
-  ctx.fillStyle = docsClean ? "#6ee7b7" : "#7dd3fc";
-  ctx.font = "600 22px 'JetBrains Mono', monospace";
-  ctx.fillText("ISO 45G1  ·  40' HIGH CUBE  ·  SOLAS VGM TWIN", 64, 146);
-
-  ctx.fillStyle = "rgba(203, 213, 225, 0.72)";
-  ctx.font = "500 18px 'JetBrains Mono', monospace";
-  ctx.fillText("MAX GROSS  32,500 KG    |    TARE  3,750 KG    |    NET CAP  28,750 KG", 64, h - 54);
-
-  return canvas;
-}
-
-function renderContainerFallback(containerEl, spec, reason) {
-  const diffKg = Math.abs(spec.plGrossKg - spec.blGrossKg);
-  containerEl.textContent = "";
-  const wrap = document.createElement("div");
-  wrap.className = "w-full h-full flex flex-col items-center justify-center p-5 text-center bg-ocean-deep text-white space-y-2";
-  const badge = document.createElement("div");
-  badge.className = "px-2.5 py-1 rounded bg-white/10 font-mono text-[11px] text-sky-300";
-  badge.textContent = `40' HC ISO · ${spec.containerNumber || "MSKU 904821 4"}`;
-  const title = document.createElement("p");
-  title.className = "font-display font-bold text-sm";
-  title.textContent = `${spec.packages} ISPM-15 Crates · ${spec.plGrossKg.toLocaleString("en-US")} kg Packing List`;
-  const sub = document.createElement("p");
-  sub.className = `text-xs ${diffKg > 0.5 ? "text-amber-300" : "text-emerald-300"}`;
-  sub.textContent =
-    reason ||
-    (diffKg > 0.5
-      ? `SOLAS VGM Variance: ${diffKg.toFixed(1)} kg vs B/L (${spec.blGrossKg.toLocaleString("en-US")} kg)`
-      : "SOLAS VGM & B/L Gross Weight Verified");
-  wrap.append(badge, title, sub);
-  containerEl.appendChild(wrap);
-}
-
-export function mountContainerTwin(containerEl, options = {}) {
-  if (!containerEl) return null;
-  if (activeContainerHandle) {
-    activeContainerHandle.dispose();
-    activeContainerHandle = null;
-  }
-
-  let viewMode = options.viewMode || "xray";
-  let spec = {
-    containerNumber: String(options.containerNumber || "MSKU 904821 4"),
-    packages: Math.max(1, Math.round(safeFiniteNumber(options.packages, 30))),
-    plGrossKg: safeFiniteNumber(options.plGrossKg, 0),
-    blGrossKg: safeFiniteNumber(options.blGrossKg, 0),
-    weightMismatch: Boolean(options.weightMismatch),
-    packageMismatch: Boolean(options.packageMismatch),
-    rfidSealed: Boolean(options.rfidSealed),
-    docsClean: Boolean(options.docsClean),
-  };
-
-  containerEl.textContent = "";
-  let renderer;
-  let viewW;
-  let viewH;
-  try {
-    ({ renderer, width: viewW, height: viewH } = createSafeRenderer(
-      containerEl,
-      "Interactive 3D holographic CAD 40-foot ISO container displaying stacked cargo crates, laser SOLAS VGM scanner, and RFID E-seal telemetry"
-    ));
-  } catch (err) {
-    console.warn("ClearPort 3D Container WebGL init failed:", err);
-    renderContainerFallback(containerEl, spec);
-    return null;
-  }
-
-  containerEl.appendChild(renderer.domElement);
-
-  // Projected 3D CAD Telemetry Callout Layer
-  const calloutLayer = document.createElement("div");
-  calloutLayer.className = "three-label-layer";
-  containerEl.appendChild(calloutLayer);
-
-  const makeCadTag = (cls) => {
-    const el = document.createElement("div");
-    el.className = `three-cad-callout ${cls}`;
-    calloutLayer.appendChild(el);
-    return el;
-  };
-  const topDimTag = makeCadTag("is-cyan");
-  const sealTag = makeCadTag("is-warn");
-  const vgmTag = makeCadTag("is-danger");
-
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(32, viewW / viewH, 0.1, 60);
-
-  // Sci-Fi Studio CAD Lighting
-  scene.add(new THREE.AmbientLight(0xdbeafe, 1.15));
-  const keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
-  keyLight.position.set(6, 8, 6);
-  scene.add(keyLight);
-  const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.15);
-  rimLight.position.set(-6, 3, -5);
-  scene.add(rimLight);
-  const underLight = new THREE.DirectionalLight(0x0ea5e9, 0.45);
-  underLight.position.set(0, -4, 3);
-  scene.add(underLight);
-
-  // Obsidian Radial Telemetry Floor Platform
-  const floorTex = new THREE.CanvasTexture(buildCadFloorCanvas());
-  floorTex.colorSpace = THREE.SRGBColorSpace;
-  const floorDeck = new THREE.Mesh(
-    new THREE.CircleGeometry(4.8, 64),
-    new THREE.MeshBasicMaterial({ map: floorTex, transparent: true, depthWrite: false })
-  );
-  floorDeck.rotation.x = -Math.PI / 2;
-  floorDeck.position.y = -0.98;
-  scene.add(floorDeck);
-
-  // Floating Ambient Telemetry Motes
-  const moteCount = 120;
-  const motePos = new Float32Array(moteCount * 3);
-  let mSeed = 8841;
-  const mRand = () => {
-    mSeed = (mSeed * 16807) % 2147483647;
-    return (mSeed - 1) / 2147483646;
-  };
-  for (let i = 0; i < moteCount; i++) {
-    motePos[i * 3] = (mRand() - 0.5) * 9.5;
-    motePos[i * 3 + 1] = -0.8 + mRand() * 3.6;
-    motePos[i * 3 + 2] = (mRand() - 0.5) * 7.5;
-  }
-  const moteGeo = new THREE.BufferGeometry();
-  moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
-  const motes = new THREE.Points(
-    moteGeo,
-    new THREE.PointsMaterial({ color: 0x38bdf8, size: 0.032, transparent: true, opacity: 0.42, depthWrite: false })
-  );
-  scene.add(motes);
-
-  const rootGroup = new THREE.Group();
-  scene.add(rootGroup);
-
-  const L = 4.6;
-  const H = 1.62;
-  const W = 1.56;
-
-  // Heavy Chassis Base & Floor Deck
-  const floorMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(L, 0.11, W),
-    new THREE.MeshPhongMaterial({ color: 0x0f172a, specular: 0x38bdf8, shininess: 45 })
-  );
-  floorMesh.position.y = -H / 2 - 0.055;
-  rootGroup.add(floorMesh);
-
-  // Metallic ISO Frame + 8 Precision ISO Corner Castings
-  const frameMat = new THREE.MeshPhongMaterial({ color: 0x16365c, specular: 0x7dd3fc, shininess: 70 });
-  const castingMat = new THREE.MeshPhongMaterial({ color: 0x334155, specular: 0xe2e8f0, shininess: 95 });
-  const castingGeo = new THREE.BoxGeometry(0.16, 0.16, 0.16);
-  const postGeo = new THREE.BoxGeometry(0.09, H + 0.06, 0.09);
-
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      const post = new THREE.Mesh(postGeo, frameMat);
-      post.position.set(sx * (L / 2 - 0.045), 0, sz * (W / 2 - 0.045));
-      rootGroup.add(post);
-      for (const sy of [-1, 1]) {
-        const corner = new THREE.Mesh(castingGeo, castingMat);
-        corner.position.set(sx * (L / 2 - 0.03), sy * (H / 2 + 0.01), sz * (W / 2 - 0.03));
-        rootGroup.add(corner);
-      }
-    }
-  }
-  const topRailGeo = new THREE.BoxGeometry(L, 0.085, 0.085);
-  for (const sz of [-1, 1]) {
-    const rail = new THREE.Mesh(topRailGeo, frameMat);
-    rail.position.set(0, H / 2, sz * (W / 2 - 0.04));
-    rootGroup.add(rail);
-  }
-  const endRailGeo = new THREE.BoxGeometry(0.085, 0.085, W);
-  for (const sx of [-1, 1]) {
-    const rail = new THREE.Mesh(endRailGeo, frameMat);
-    rail.position.set(sx * (L / 2 - 0.04), H / 2, 0);
-    rootGroup.add(rail);
-  }
-
-  // Holographic Cyan Blueprint CAD Outer Wireframe Envelope (dispose temp box geo immediately)
-  const tmpEnvBox = new THREE.BoxGeometry(L + 0.03, H + 0.03, W + 0.03);
-  const cadEnvelopeGeo = new THREE.EdgesGeometry(tmpEnvBox);
-  tmpEnvBox.dispose();
-  const cadEnvelopeMat = new THREE.LineBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.58,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const cadEnvelope = new THREE.LineSegments(cadEnvelopeGeo, cadEnvelopeMat);
-  rootGroup.add(cadEnvelope);
-
-  // Corrugated Side Walls with Live Stenciled Container Markings
-  const initialStencilTex = new THREE.CanvasTexture(buildContainerStencilCanvas(spec.containerNumber, spec.docsClean));
-  initialStencilTex.colorSpace = THREE.SRGBColorSpace;
-  initialStencilTex.anisotropy = 4;
-
-  const shellMat = new THREE.MeshPhongMaterial({
-    map: initialStencilTex,
-    specular: new THREE.Color(0x7dd3fc),
-    shininess: 50,
-    transparent: true,
-    opacity: 0.24,
-    depthWrite: false,
-  });
-  const plainShellMat = new THREE.MeshPhongMaterial({
-    color: 0x0a2e5c,
-    specular: new THREE.Color(0x38bdf8),
-    shininess: 45,
-    transparent: true,
-    opacity: 0.2,
-    depthWrite: false,
-  });
-
-  const sideWallGeo = new THREE.BoxGeometry(L - 0.16, H - 0.12, 0.035);
-  const frontWall = new THREE.Mesh(sideWallGeo, shellMat);
-  frontWall.position.set(0, 0, W / 2 - 0.018);
-  const backWall = new THREE.Mesh(sideWallGeo, shellMat);
-  backWall.position.set(0, 0, -W / 2 + 0.018);
-  const roofPanel = new THREE.Mesh(new THREE.BoxGeometry(L - 0.16, 0.035, W - 0.16), plainShellMat);
-  roofPanel.position.set(0, H / 2 - 0.018, 0);
-  const closedEndWall = new THREE.Mesh(new THREE.BoxGeometry(0.035, H - 0.12, W - 0.16), plainShellMat);
-  closedEndWall.position.set(-L / 2 + 0.018, 0, 0);
-  rootGroup.add(frontWall, backWall, roofPanel, closedEndWall);
-
-  // Swinging Rear Doors + 4 Metallic Vertical Locking Rods
-  const leftDoorPivot = new THREE.Group();
-  leftDoorPivot.position.set(L / 2 - 0.02, 0, -W / 2 + 0.05);
-  const rightDoorPivot = new THREE.Group();
-  rightDoorPivot.position.set(L / 2 - 0.02, 0, W / 2 - 0.05);
-
-  const doorMat = new THREE.MeshPhongMaterial({ color: 0x0a2c56, specular: 0x7dd3fc, shininess: 55 });
-  const rodMat = new THREE.MeshPhongMaterial({ color: 0xcbd5e1, shininess: 110 });
-  const doorW = W / 2 - 0.07;
-  const doorGeo = new THREE.BoxGeometry(0.05, H - 0.1, doorW);
-  const rodGeo = new THREE.CylinderGeometry(0.014, 0.014, H - 0.16, 8);
-
-  const buildDoor = (dir) => {
-    const grp = new THREE.Group();
-    const panel = new THREE.Mesh(doorGeo, doorMat);
-    panel.position.set(0, 0, dir * (doorW / 2));
-    grp.add(panel);
-    for (const frac of [0.3, 0.72]) {
-      const rod = new THREE.Mesh(rodGeo, rodMat);
-      rod.position.set(0.035, 0, dir * (doorW * frac));
-      grp.add(rod);
-    }
-    return grp;
-  };
-  leftDoorPivot.add(buildDoor(1));
-  rightDoorPivot.add(buildDoor(-1));
-  rootGroup.add(leftDoorPivot, rightDoorPivot);
-
-  // RFID Bottle E-Seal Telemetry Beacon
-  const sealMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
-  const sealBeacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), sealMat);
-  sealBeacon.position.set(L / 2 + 0.08, -0.06, 0);
-  const sealRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.12, 0.165, 32),
-    new THREE.MeshBasicMaterial({
-      color: 0xf59e0b,
-      transparent: true,
-      opacity: 0.85,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    })
-  );
-  sealRing.position.copy(sealBeacon.position);
-  sealRing.rotation.y = Math.PI / 2;
-  rootGroup.add(sealBeacon, sealRing);
-
-  // Volumetric Laser SOLAS VGM Scan Frame (Sweeps container continuously!)
-  const scanGroup = new THREE.Group();
-  const scanSheetMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.16,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const scanSheet = new THREE.Mesh(new THREE.PlaneGeometry(W + 0.18, H + 0.18), scanSheetMat);
-  scanSheet.rotation.y = Math.PI / 2;
-  const tmpScanBox = new THREE.BoxGeometry(0.02, H + 0.2, W + 0.2);
-  const scanBorderGeo = new THREE.EdgesGeometry(tmpScanBox);
-  tmpScanBox.dispose();
-  const scanBorderMat = new THREE.LineBasicMaterial({
-    color: 0x7dd3fc,
-    transparent: true,
-    opacity: 0.92,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const scanBorder = new THREE.LineSegments(scanBorderGeo, scanBorderMat);
-  scanGroup.add(scanSheet, scanBorder);
-  rootGroup.add(scanGroup);
-
-  // Hoisted Shared Cargo Geometries & Materials (Zero per-click GPU leaks!)
-  const crateW = 0.58;
-  const crateH = 0.36;
-  const crateD = 0.58;
-  const sharedCrateGeo = new THREE.BoxGeometry(crateW, crateH, crateD);
-  const sharedCrateEdges = new THREE.EdgesGeometry(sharedCrateGeo);
-  const tmpAlertBox = new THREE.BoxGeometry(crateW + 0.06, crateH + 0.06, crateD + 0.06);
-  const sharedAlertCageGeo = new THREE.EdgesGeometry(tmpAlertBox);
-  tmpAlertBox.dispose();
-  const sharedSkidGeo = new THREE.BoxGeometry(crateW, 0.045, crateD);
-
-  const sharedPalletMat = new THREE.MeshPhongMaterial({ color: 0x1e3a5f, specular: 0x38bdf8, shininess: 35 });
-  const sharedSkidMat = new THREE.MeshPhongMaterial({ color: 0x334155, shininess: 20 });
-  const sharedCrateEdgeMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.52 });
-  const sharedOkMat = new THREE.MeshPhongMaterial({ color: 0x059669, emissive: 0x047857, emissiveIntensity: 0.32, shininess: 40 });
-  const sharedOkEdgeMat = new THREE.LineBasicMaterial({ color: 0x6ee7b7, transparent: true, opacity: 0.72 });
-  const sharedWeightAlertMat = new THREE.MeshPhongMaterial({
-    color: 0xef4444,
-    emissive: 0xb91c1c,
-    emissiveIntensity: 0.5,
-    transparent: true,
-    opacity: 0.92,
-  });
-  const sharedWeightCageMat = new THREE.LineBasicMaterial({ color: 0xfca5a5, transparent: true, opacity: 0.95 });
-  const sharedPkgAlertMat = new THREE.MeshPhongMaterial({
-    color: 0xf59e0b,
-    emissive: 0xb45309,
-    emissiveIntensity: 0.48,
-    transparent: true,
-    opacity: 0.92,
-  });
-  const sharedPkgCageMat = new THREE.LineBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0.95 });
-
-  const sharedCargoGeos = new Set([sharedCrateGeo, sharedCrateEdges, sharedAlertCageGeo, sharedSkidGeo]);
-  const sharedCargoMats = new Set([
-    sharedPalletMat,
-    sharedSkidMat,
-    sharedCrateEdgeMat,
-    sharedOkMat,
-    sharedOkEdgeMat,
-    sharedWeightAlertMat,
-    sharedWeightCageMat,
-    sharedPkgAlertMat,
-    sharedPkgCageMat,
-  ]);
-
-  const cargoGroup = new THREE.Group();
-  rootGroup.add(cargoGroup);
-
-  let alertMeshes = [];
-  let lastStencilKey = `${spec.containerNumber}::${spec.docsClean}`;
-  const reduced = prefersReducedMotion();
-  let autoPaused = reduced;
-  let pointerInside = false;
-  let disposed = false;
-  let rafId = 0;
-  let resizeRafId = 0;
-
-  function rebuildCargoAndState(nextSpec, nextMode) {
-    if (nextSpec) spec = { ...spec, ...nextSpec };
-    if (nextMode) viewMode = nextMode;
-
-    // Refresh corrugated container stencil only when container ID or clean status changes
-    const stencilKey = `${spec.containerNumber}::${spec.docsClean}`;
-    if (stencilKey !== lastStencilKey) {
-      lastStencilKey = stencilKey;
-      const oldTex = shellMat.map;
-      const nextTex = new THREE.CanvasTexture(buildContainerStencilCanvas(spec.containerNumber, spec.docsClean));
-      nextTex.colorSpace = THREE.SRGBColorSpace;
-      nextTex.anisotropy = 4;
-      shellMat.map = nextTex;
-      shellMat.needsUpdate = true;
-      if (oldTex) oldTex.dispose();
-    }
-
-    while (cargoGroup.children.length) {
-      cargoGroup.remove(cargoGroup.children[cargoGroup.children.length - 1]);
-    }
-    alertMeshes = [];
-
-    const totalCrates = Math.max(4, Math.min(36, Math.round(spec.packages || 30)));
-    const cols = 6;
-    const rows = 2;
-    const layers = Math.min(3, Math.max(1, Math.ceil(totalCrates / (cols * rows))));
-    const diffKg = Math.abs(spec.plGrossKg - spec.blGrossKg);
-    const hasWeightDiff = spec.weightMismatch || diffKg > 0.5;
-    sharedWeightAlertMat.emissiveIntensity = viewMode === "vgm" ? 0.68 : 0.42;
-
-    let placed = 0;
-    for (let y = 0; y < layers && placed < totalCrates; y++) {
-      for (let x = 0; x < cols && placed < totalCrates; x++) {
-        for (let z = 0; z < rows && placed < totalCrates; z++) {
-          placed++;
-          const isWeightAlert = hasWeightDiff && placed >= totalCrates - 1;
-          const isPkgAlert = !isWeightAlert && spec.packageMismatch && placed === totalCrates - 2;
-          const mat = isWeightAlert
-            ? sharedWeightAlertMat
-            : isPkgAlert
-            ? sharedPkgAlertMat
-            : spec.docsClean
-            ? sharedOkMat
-            : sharedPalletMat;
-
-          const px = -L / 2 + 0.55 + x * 0.68;
-          const py = -H / 2 + 0.23 + y * 0.44;
-          const pz = z === 0 ? -0.35 : 0.35;
-
-          const mesh = new THREE.Mesh(sharedCrateGeo, mat);
-          mesh.position.set(px, py, pz);
-          cargoGroup.add(mesh);
-
-          const skid = new THREE.Mesh(sharedSkidGeo, sharedSkidMat);
-          skid.position.set(px, py - crateH / 2 - 0.025, pz);
-          cargoGroup.add(skid);
-
-          if (isWeightAlert || isPkgAlert) {
-            const cage = new THREE.LineSegments(sharedAlertCageGeo, isWeightAlert ? sharedWeightCageMat : sharedPkgCageMat);
-            cage.position.set(px, py, pz);
-            cargoGroup.add(cage);
-            alertMeshes.push(mesh, cage);
-          } else {
-            const edge = new THREE.LineSegments(sharedCrateEdges, spec.docsClean ? sharedOkEdgeMat : sharedCrateEdgeMat);
-            edge.position.set(px, py, pz);
-            cargoGroup.add(edge);
-          }
-        }
-      }
-    }
-
-    const isSolid = viewMode === "solid";
-    shellMat.opacity = isSolid ? 0.96 : viewMode === "vgm" ? 0.14 : 0.28;
-    shellMat.depthWrite = isSolid;
-    shellMat.needsUpdate = true;
-
-    plainShellMat.opacity = isSolid ? 0.92 : viewMode === "vgm" ? 0.09 : 0.16;
-    plainShellMat.depthWrite = isSolid;
-    plainShellMat.color.setHex(spec.docsClean ? 0x064e3b : 0x082346);
-    plainShellMat.needsUpdate = true;
-
-    const cadHex = spec.docsClean ? 0x10b981 : hasWeightDiff && viewMode === "vgm" ? 0xef4444 : 0x38bdf8;
-    cadEnvelopeMat.color.setHex(cadHex);
-    cadEnvelopeMat.opacity = isSolid ? 0.25 : 0.65;
-
-    // Laser scanner tint adapts live to VGM status
-    const scanHex = spec.docsClean ? 0x10b981 : hasWeightDiff ? 0xef4444 : 0x38bdf8;
-    scanSheetMat.color.setHex(scanHex);
-    scanBorderMat.color.setHex(spec.docsClean ? 0x6ee7b7 : hasWeightDiff ? 0xfca5a5 : 0x7dd3fc);
-    scanGroup.visible = !isSolid;
-
-    // RFID Bottle Seal Beacon
-    const sealColor = spec.rfidSealed ? 0x10b981 : 0xf59e0b;
-    sealMat.color.setHex(sealColor);
-    sealRing.material.color.setHex(sealColor);
-    sealBeacon.visible = true;
-    sealRing.visible = true;
-
-    // Update 3D-Projected CAD Callouts
-    topDimTag.textContent = `40' HC · 12.19m · ${spec.containerNumber}`;
-    sealTag.textContent = spec.rfidSealed ? "RFID E-SEAL: LOCKED" : "RFID E-SEAL: PENDING";
-    sealTag.className = `three-cad-callout ${spec.rfidSealed ? "is-ok" : "is-warn"}`;
-    if (hasWeightDiff) {
-      vgmTag.textContent = `SOLAS VGM Δ ${diffKg.toFixed(0)} KG`;
-      vgmTag.className = "three-cad-callout is-danger";
-    } else {
-      vgmTag.textContent = `SOLAS VGM VERIFIED · ${spec.plGrossKg.toLocaleString("en-US")} KG`;
-      vgmTag.className = "three-cad-callout is-ok";
-    }
-
-    requestSingleRender();
-  }
-
-  const orbit = {
-    theta: savedContainerCamera.theta,
-    phi: savedContainerCamera.phi,
-    radius: savedContainerCamera.radius,
-    targetTheta: savedContainerCamera.theta,
-    targetPhi: savedContainerCamera.phi,
-    targetRadius: savedContainerCamera.radius,
-  };
-
-  const anchorTop = new THREE.Vector3(-0.3, H / 2 + 0.28, 0);
-  const anchorSeal = new THREE.Vector3(L / 2 + 0.14, 0.2, 0);
-  const anchorVgm = new THREE.Vector3(L / 2 - 0.85, -0.1, 0.48);
-  const tmpProj = new THREE.Vector3();
-
-  function projectCallout(el, worldVec, padTop = 50, padBottom = 56) {
-    tmpProj.copy(worldVec).project(camera);
-    if (tmpProj.z > 1) {
-      el.classList.add("is-hidden");
-      return;
-    }
-    const rawX = (tmpProj.x * 0.5 + 0.5) * viewW;
-    const rawY = (-tmpProj.y * 0.5 + 0.5) * viewH;
-    const x = Math.max(88, Math.min(viewW - 88, rawX));
-    const y = Math.max(padTop, Math.min(viewH - padBottom, rawY));
-    el.classList.remove("is-hidden");
-    el.style.transform = `translate(-50%, -50%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
-  }
-
-  function renderFrame(now, dt) {
-    const focusInside = containerEl.contains(document.activeElement);
-    if (!isDragging && !autoPaused && !pointerInside && !focusInside) {
-      orbit.targetTheta += dt * 0.15;
-    }
-
-    const ease = reduced ? 1 : Math.min(1, dt * 7);
-    orbit.theta += (orbit.targetTheta - orbit.theta) * ease;
-    orbit.phi += (orbit.targetPhi - orbit.phi) * ease;
-    orbit.radius += (orbit.targetRadius - orbit.radius) * ease;
-
-    savedContainerCamera.theta = orbit.theta;
-    savedContainerCamera.phi = orbit.phi;
-    savedContainerCamera.radius = orbit.radius;
-
-    camera.position.set(
-      orbit.radius * Math.sin(orbit.phi) * Math.sin(orbit.theta),
-      orbit.radius * Math.cos(orbit.phi) + 0.22,
-      orbit.radius * Math.sin(orbit.phi) * Math.cos(orbit.theta)
+    activeGlobeHandle.setDetailOverlayOpen(
+      payload && typeof payload === "object" ? payload.open : payload
     );
-    camera.lookAt(0, -0.05, 0);
-
-    const targetDoorAngle = viewMode === "solid" ? 0 : 1.85;
-    leftDoorPivot.rotation.y += (targetDoorAngle - leftDoorPivot.rotation.y) * ease;
-    rightDoorPivot.rotation.y += (-targetDoorAngle - rightDoorPivot.rotation.y) * ease;
-
-    // Volumetric Laser VGM Scan Sweep along Container X-Axis
-    if (scanGroup.visible) {
-      const sweep = autoPaused ? 0.25 : Math.sin(now * 0.0014);
-      scanGroup.position.x = sweep * (L / 2 - 0.18);
-    }
-
-    const s = autoPaused ? 1 : 1 + Math.sin(now * 0.0055) * 0.08;
-    sealRing.scale.set(s * 1.15, s * 1.15, 1);
-    if (!autoPaused) {
-      sealBeacon.rotation.y += dt * 1.8;
-      motes.rotation.y += dt * 0.03;
-    }
-    for (const m of alertMeshes) {
-      m.scale.set(1, s, 1);
-    }
-
-    // Project 3D CAD Callout Badges (hide on very narrow viewports to avoid clutter)
-    const showCadTags = viewW >= 460;
-    if (showCadTags) {
-      projectCallout(topDimTag, anchorTop, 56, 72);
-      projectCallout(sealTag, anchorSeal, 56, 72);
-      projectCallout(vgmTag, anchorVgm, 56, 72);
-    } else {
-      topDimTag.classList.add("is-hidden");
-      sealTag.classList.add("is-hidden");
-      vgmTag.classList.add("is-hidden");
-    }
-
-    renderer.render(scene, camera);
   }
-
-  let loopActive = !reduced;
-  let singleRenderPending = false;
-  function requestSingleRender() {
-    if (disposed || loopActive || singleRenderPending) return;
-    singleRenderPending = true;
-    rafId = requestAnimationFrame((now) => {
-      singleRenderPending = false;
-      if (!disposed) renderFrame(now, 0.016);
-    });
-  }
-
-  let activePointerId = null;
-  let isDragging = false;
-  let lastX = 0;
-  let lastY = 0;
-
-  const onPointerDown = (e) => {
-    if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
-    activePointerId = e.pointerId;
-    isDragging = true;
-    lastX = e.clientX;
-    lastY = e.clientY;
-    try {
-      renderer.domElement.setPointerCapture?.(e.pointerId);
-    } catch { /* non-fatal */ }
-    renderer.domElement.style.cursor = "grabbing";
-  };
-
-  const onPointerMove = (e) => {
-    if (!isDragging || e.pointerId !== activePointerId) return;
-    const dx = e.clientX - lastX;
-    const dy = e.clientY - lastY;
-    lastX = e.clientX;
-    lastY = e.clientY;
-    orbit.targetTheta -= dx * 0.011;
-    orbit.targetPhi = THREE.MathUtils.clamp(orbit.targetPhi - dy * 0.009, 0.42, 1.48);
-    requestSingleRender();
-  };
-
-  const onPointerEnd = (e) => {
-    if (!isDragging || e.pointerId !== activePointerId) return;
-    isDragging = false;
-    activePointerId = null;
-    if (renderer.domElement.hasPointerCapture?.(e.pointerId)) {
-      renderer.domElement.releasePointerCapture(e.pointerId);
-    }
-    renderer.domElement.style.cursor = "grab";
-  };
-
-  const onPointerEnter = () => { pointerInside = true; };
-  const onPointerLeave = () => { pointerInside = false; };
-
-  const onKeyDown = (e) => {
-    if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      orbit.targetTheta -= 0.2;
-      requestSingleRender();
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      orbit.targetTheta += 0.2;
-      requestSingleRender();
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      orbit.targetPhi = THREE.MathUtils.clamp(orbit.targetPhi - 0.14, 0.42, 1.48);
-      requestSingleRender();
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      orbit.targetPhi = THREE.MathUtils.clamp(orbit.targetPhi + 0.14, 0.42, 1.48);
-      requestSingleRender();
-    }
-  };
-
-  let handle = null;
-  function teardownContainer(skipForceLoss = false) {
-    if (disposed) return;
-    disposed = true;
-    loopActive = false;
-    cancelAnimationFrame(rafId);
-    cancelAnimationFrame(resizeRafId);
-    resizeObserver.disconnect();
-    renderer.domElement.removeEventListener("pointerdown", onPointerDown);
-    renderer.domElement.removeEventListener("pointermove", onPointerMove);
-    renderer.domElement.removeEventListener("pointerup", onPointerEnd);
-    renderer.domElement.removeEventListener("pointercancel", onPointerEnd);
-    renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
-    containerEl.removeEventListener("pointerenter", onPointerEnter);
-    containerEl.removeEventListener("pointerleave", onPointerLeave);
-    containerEl.removeEventListener("keydown", onKeyDown);
-    disposeObject3D(scene, sharedCargoGeos, sharedCargoMats);
-    for (const g of sharedCargoGeos) g.dispose();
-    const seenMats = new Set();
-    for (const m of sharedCargoMats) disposeMaterial(m, seenMats);
-    if (!skipForceLoss) {
-      releaseRenderer(renderer);
-    } else {
-      try { renderer.dispose(); } catch { /* context already lost */ }
-    }
-    if (renderer.domElement.parentNode) renderer.domElement.parentNode.removeChild(renderer.domElement);
-    if (calloutLayer.parentNode) calloutLayer.parentNode.removeChild(calloutLayer);
-    if (handle) {
-      activeHandles.delete(handle);
-      if (activeContainerHandle === handle) activeContainerHandle = null;
-    }
-  }
-
-  const onContextLost = (e) => {
-    e.preventDefault();
-    teardownContainer(true);
-    renderContainerFallback(containerEl, spec, "Graphics context paused by browser.");
-  };
-
-  renderer.domElement.style.cursor = "grab";
-  renderer.domElement.addEventListener("pointerdown", onPointerDown);
-  renderer.domElement.addEventListener("pointermove", onPointerMove);
-  renderer.domElement.addEventListener("pointerup", onPointerEnd);
-  renderer.domElement.addEventListener("pointercancel", onPointerEnd);
-  renderer.domElement.addEventListener("webglcontextlost", onContextLost);
-  containerEl.addEventListener("pointerenter", onPointerEnter);
-  containerEl.addEventListener("pointerleave", onPointerLeave);
-  containerEl.addEventListener("keydown", onKeyDown);
-
-  const resizeObserver = new ResizeObserver(() => {
-    if (disposed || resizeRafId) return;
-    resizeRafId = requestAnimationFrame(() => {
-      resizeRafId = 0;
-      if (disposed) return;
-      const w = containerEl.clientWidth;
-      const h = containerEl.clientHeight;
-      if (w < 40 || h < 40) return;
-      viewW = w;
-      viewH = h;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
-      requestSingleRender();
-    });
-  });
-  resizeObserver.observe(containerEl);
-
-  rebuildCargoAndState(spec, viewMode);
-
-  let lastTime = performance.now();
-  function tick(now) {
-    if (disposed || !loopActive) return;
-    rafId = requestAnimationFrame(tick);
-    if (document.hidden) {
-      lastTime = now;
-      return;
-    }
-    const dt = Math.min(0.05, (now - lastTime) / 1000);
-    lastTime = now;
-    renderFrame(now, dt);
-  }
-
-  if (!loopActive) {
-    renderFrame(performance.now(), 0.016);
-  } else {
-    rafId = requestAnimationFrame(tick);
-  }
-
-  handle = {
-    update(nextOpts = {}) {
-      rebuildCargoAndState(nextOpts, nextOpts.viewMode || viewMode);
-    },
-    setMode(mode) {
-      rebuildCargoAndState(null, mode);
-    },
-    zoom(delta) {
-      orbit.targetRadius = THREE.MathUtils.clamp(orbit.targetRadius + delta, 4.1, 8.5);
-      requestSingleRender();
-    },
-    resetView() {
-      orbit.targetTheta = 0.62;
-      orbit.targetPhi = 1.08;
-      orbit.targetRadius = 5.85;
-      requestSingleRender();
-    },
-    togglePause() {
-      autoPaused = !autoPaused;
-      if (!autoPaused && !loopActive && !disposed) {
-        loopActive = true;
-        lastTime = performance.now();
-        rafId = requestAnimationFrame(tick);
-      }
-      return autoPaused;
-    },
-    isPaused() {
-      return autoPaused;
-    },
-    dispose() {
-      teardownContainer(false);
-    },
-  };
-
-  activeHandles.add(handle);
-  activeContainerHandle = handle;
-  return handle;
-}
-
-export function updateActiveContainerTwin(options) {
-  if (activeContainerHandle) activeContainerHandle.update(options);
-}
-
-export function controlActiveContainerTwin(action, mode) {
-  if (!activeContainerHandle) return null;
-  if (action === "mode" && mode) activeContainerHandle.setMode(mode);
-  else if (action === "zoom-in") activeContainerHandle.zoom(-0.65);
-  else if (action === "zoom-out") activeContainerHandle.zoom(0.65);
-  else if (action === "reset") activeContainerHandle.resetView();
-  else if (action === "toggle-pause") return activeContainerHandle.togglePause();
+  else if (action === "toggle-fleet") activeGlobeHandle.setShowAllFleet(payload);
   return null;
 }

@@ -513,40 +513,6 @@ progress.pipeline-progress:indeterminate {
   opacity: 0 !important;
   pointer-events: none !important;
 }
-.three-cad-callout {
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: 3;
-  padding: 0.22rem 0.55rem;
-  border-radius: 0.375rem;
-  font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-  background: rgba(2, 11, 24, 0.88);
-  border: 1px solid rgba(56, 189, 248, 0.45);
-  color: #bae6fd;
-  pointer-events: none;
-  transition: opacity 150ms ease;
-}
-.three-cad-callout.is-ok {
-  border-color: rgba(16, 185, 129, 0.65);
-  color: #a7f3d0;
-}
-.three-cad-callout.is-warn {
-  border-color: rgba(245, 158, 11, 0.65);
-  color: #fde68a;
-}
-.three-cad-callout.is-danger {
-  border-color: rgba(239, 68, 68, 0.75);
-  background: rgba(69, 10, 10, 0.9);
-  color: #fecaca;
-}
-.three-cad-callout.is-hidden {
-  opacity: 0 !important;
-}
 .three-mode-tab {
   color: #cbd5e1;
   background: transparent;
@@ -583,110 +549,58 @@ progress.pipeline-progress:indeterminate {
   box-shadow: 0 2px 10px rgba(4, 120, 87, 0.35);
 }
 
-/* 3D-Projected Floating Landmark Pills inside Realistic Local 3D Digital Twin */
-.three-local-pin {
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: 6;
-  min-height: 24px;
-  padding: 0.22rem 0.58rem;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.26);
-  background: rgba(5, 16, 33, 0.82);
-  backdrop-filter: blur(6px);
-  color: #f1f5f9;
-  font-family: "IBM Plex Sans", system-ui, sans-serif;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.2;
-  max-width: 170px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-  pointer-events: auto;
-  box-shadow: 0 4px 16px rgba(2, 11, 24, 0.45);
-  transition: opacity 160ms var(--ease-out), background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
-}
-.three-local-pin::after {
-  content: "";
-  position: absolute;
-  inset: -8px;
-}
-.three-local-pin.is-port {
-  border-color: rgba(56, 189, 248, 0.65);
-  color: #e0f2fe;
-}
-.three-local-pin.is-warn {
-  border-color: rgba(251, 191, 36, 0.7);
-  color: #fef3c7;
-}
-.three-local-pin.is-active {
-  z-index: 8;
-  background: #0066e5;
-  border-color: #93c5fd;
-  color: #ffffff;
-  box-shadow: 0 4px 18px rgba(0, 102, 229, 0.55);
-}
-.three-local-pin.is-hidden {
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-
-/* Hide Earth-only HUD bars cleanly when Full-Viewport 3D Local Cinema Mode is open */
+/* Hide Earth-only HUD bars cleanly when Real Satellite Tactical Map is open */
 .three-stage-viewport.is-local-cinema .globe-only-hud {
   opacity: 0 !important;
   pointer-events: none !important;
 }
 
-/* Smooth Atmospheric Cloud-Mist Veil for Silky Earth <-> Local 3D Dive Transitions */
-.local-dive-veil {
-  position: absolute;
-  inset: 0;
-  z-index: 22;
-  pointer-events: none;
-  opacity: 0;
-  background: radial-gradient(
-    circle at 52% 44%,
-    rgba(232, 224, 212, 0.92) 0%,
-    rgba(180, 200, 218, 0.96) 52%,
-    rgba(24, 52, 84, 0.98) 100%
-  );
-  transition: opacity 380ms var(--ease-out);
-}
-.local-dive-veil.is-active {
-  opacity: 1;
-}
-
-/* Full-Viewport Unobstructed 3D Local Digital Twin Cinema HUD Shell (GPU-composited only) */
+/* Full-Viewport Real Satellite & Tactical Operations Map Overlay */
 .local-map-overlay {
   position: absolute;
   inset: 0;
   z-index: 25;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  background:
-    linear-gradient(180deg, rgba(6, 18, 34, 0.42) 0%, rgba(6, 18, 34, 0) 20%, rgba(6, 18, 34, 0) 72%, rgba(6, 18, 34, 0.56) 100%);
+  background: #041124;
   opacity: 0;
   visibility: hidden;
-  pointer-events: none !important;
+  pointer-events: none;
   transform: scale(1.015);
   transition:
-    opacity 420ms var(--ease-out),
-    transform 420ms var(--ease-out),
-    visibility 0s linear 420ms;
+    opacity 300ms var(--ease-out),
+    transform 300ms var(--ease-out),
+    visibility 0s linear 300ms;
   overflow: hidden;
 }
 .local-map-overlay.is-open {
   opacity: 1;
   visibility: visible;
+  pointer-events: auto;
   transform: scale(1);
   transition:
-    opacity 420ms var(--ease-out),
-    transform 420ms var(--ease-out),
+    opacity 300ms var(--ease-out),
+    transform 300ms var(--ease-out),
     visibility 0s linear 0s;
+}
+.tactical-map-host {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+.tactical-map-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+.local-hud-layer {
+  position: relative;
+  z-index: 5;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(4, 14, 28, 0.44) 0%, rgba(4, 14, 28, 0) 18%, rgba(4, 14, 28, 0) 76%, rgba(4, 14, 28, 0.52) 100%);
 }
 .local-map-overlay.is-open .local-hud-interactive {
   pointer-events: auto;

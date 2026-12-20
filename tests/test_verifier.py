@@ -279,11 +279,14 @@ def test_fastapi_health_and_sample_packet_endpoints(monkeypatch: pytest.MonkeyPa
     live_unconfigured = client.get("/api/sample-packet?live_gemini=true")
     assert live_unconfigured.status_code == 503
 
-    # Maritime hero & editorial asset endpoints must serve 200 OK and reject unknown names
-    for asset_name in ("port-terminal.jpg", "cargo-vessel.jpg", "port-control.jpg"):
+    # Maritime hero & editorial asset endpoints must serve 200 OK with caching and reject unused/unknown names
+    for asset_name in ("port-terminal.jpg", "cargo-vessel.jpg"):
         hero_asset = client.get(f"/assets/{asset_name}")
         assert hero_asset.status_code == 200
         assert hero_asset.headers["content-type"].startswith("image/jpeg")
+        assert "max-age=86400" in hero_asset.headers.get("cache-control", "")
+        assert len(hero_asset.content) < 300_000, f"Expected optimized image <300KB for {asset_name}"
+    assert client.get("/assets/port-control.jpg").status_code == 404
     assert client.get("/assets/unknown.png").status_code == 404
 
     # Modular frontend CSS/JS and multi-view SPA routes must return 200 OK
@@ -1251,8 +1254,8 @@ def test_vendored_threejs_and_3d_module_static_serving() -> None:
     assert scenes_resp.status_code == 200
     assert "javascript" in scenes_resp.headers["content-type"]
     assert "mountMaritimeGlobe" in scenes_resp.text
-    assert "mountContainerTwin" in scenes_resp.text
     assert "forceContextLoss" in scenes_resp.text
+    assert "mountContainerTwin" not in scenes_resp.text
 
     vendor_resp = client.get("/vendor/three.module.min.js", headers={"Accept-Encoding": "gzip"})
     assert vendor_resp.status_code == 200
@@ -1389,18 +1392,19 @@ def test_multi_shipment_fleet_crud_idor_and_cascade_erasure(
     assert rem_markers == 0
 
 
-def test_local_3d_diorama_static_serving_and_cache_headers() -> None:
-    """Verify the realistic 3D local diorama ES module and 3D scene bundle serve with no-cache headers."""
+def test_tactical_satellite_map_static_serving_and_cache_headers() -> None:
+    """Verify the real Satellite Tactical Operations Map serves cleanly and removed toy diorama returns 404."""
     client = TestClient(app)
-    for asset_path in ("/local-diorama.js", "/three-scenes.js", "/corridors.js", "/app.js", "/styles.css"):
+    for asset_path in ("/tactical-map.js", "/three-scenes.js", "/corridors.js", "/app.js", "/styles.css"):
         resp = client.get(asset_path)
         assert resp.status_code == 200, f"{asset_path} failed with {resp.status_code}"
         assert "no-cache" in resp.headers.get("cache-control", "").lower()
-    diorama_js = client.get("/local-diorama.js").text
-    assert "createLocalDioramaController" in diorama_js
-    assert "buildFactoryCorridorWorld" in diorama_js
-    assert "buildPortTerminalWorld" in diorama_js
-    assert "buildChokepointWorld" in diorama_js
+    assert client.get("/local-diorama.js").status_code == 404
+    tactical_js = client.get("/tactical-map.js").text
+    assert "mountTacticalMap" in tactical_js
+    assert "World_Imagery" in tactical_js
+    assert "World_Dark_Gray_Base" in tactical_js
+    assert "cartocdn.com" not in tactical_js
 
 
 

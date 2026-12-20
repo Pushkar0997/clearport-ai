@@ -142,14 +142,13 @@ SAMPLE_REFERENCE_AUDIT_DATE = date(2026, 12, 18)
 ALLOWED_STATIC_ASSETS = {
     "port-terminal.jpg": "image/jpeg",
     "cargo-vessel.jpg": "image/jpeg",
-    "port-control.jpg": "image/jpeg",
 }
 ALLOWED_ROOT_STATIC = {
     "styles.css": "text/css; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
     "corridors.js": "application/javascript; charset=utf-8",
     "three-scenes.js": "application/javascript; charset=utf-8",
-    "local-diorama.js": "application/javascript; charset=utf-8",
+    "tactical-map.js": "application/javascript; charset=utf-8",
 }
 ALLOWED_VENDOR_STATIC = {
     "three.module.min.js": "application/javascript; charset=utf-8",
@@ -318,8 +317,14 @@ async def _read_bounded_copilot_uploads(files: list[UploadFile]) -> list[tuple[s
     return payloads
 
 
+_CACHED_SAMPLE_DIGESTS: Optional[list[DocumentDigest]] = None
+
+
 def _compute_sample_digests() -> list[DocumentDigest]:
-    """Compute real SHA-256 checksums and byte sizes from generated sample PDFs on disk."""
+    """Compute and cache SHA-256 checksums and byte sizes from generated sample PDFs on disk."""
+    global _CACHED_SAMPLE_DIGESTS
+    if _CACHED_SAMPLE_DIGESTS is not None:
+        return list(_CACHED_SAMPLE_DIGESTS)
     digests: list[DocumentDigest] = []
     for name in SAMPLE_PDF_FILES:
         pdf_path = SAMPLE_DATA_DIR / name
@@ -332,7 +337,9 @@ def _compute_sample_digests() -> list[DocumentDigest]:
                     sha256=hashlib.sha256(raw).hexdigest(),
                 )
             )
-    return digests
+    if len(digests) == len(SAMPLE_PDF_FILES):
+        _CACHED_SAMPLE_DIGESTS = digests
+    return list(digests)
 
 
 NO_CACHE_HEADERS = {"Cache-Control": "no-cache, must-revalidate"}
@@ -392,13 +399,13 @@ async def serve_three_scenes_js() -> FileResponse:
     return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["three-scenes.js"], headers=NO_CACHE_HEADERS)
 
 
-@app.get("/local-diorama.js", include_in_schema=False)
-async def serve_local_diorama_js() -> FileResponse:
-    """Serve realistic golden-hour 3D local expressway, port terminal, and strait digital twin module."""
-    js_path = FRONTEND_DIR / "local-diorama.js"
+@app.get("/tactical-map.js", include_in_schema=False)
+async def serve_tactical_map_js() -> FileResponse:
+    """Serve real-satellite & dark-radar Canvas2D geospatial operations map module."""
+    js_path = FRONTEND_DIR / "tactical-map.js"
     if not js_path.is_file():
-        raise HTTPException(status_code=404, detail="local-diorama.js missing on disk.")
-    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["local-diorama.js"], headers=NO_CACHE_HEADERS)
+        raise HTTPException(status_code=404, detail="tactical-map.js missing on disk.")
+    return FileResponse(js_path, media_type=ALLOWED_ROOT_STATIC["tactical-map.js"], headers=NO_CACHE_HEADERS)
 
 
 @app.get("/vendor/{asset_name}", include_in_schema=False)
@@ -426,7 +433,11 @@ async def serve_frontend_asset(asset_name: str) -> FileResponse:
     asset_path = FRONTEND_ASSETS_DIR / asset_name
     if not asset_path.exists():
         raise HTTPException(status_code=404, detail="Asset file missing on disk.")
-    return FileResponse(asset_path, media_type=media_type)
+    return FileResponse(
+        asset_path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.get("/health")
