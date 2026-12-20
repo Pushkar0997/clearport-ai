@@ -1,34 +1,42 @@
 # ClearPort AI
 
-Zero-integration **Export Letter of Credit (UCP 600 / ISBP 821), Indian Customs (ICEGATE / RoDTEP) & Live Trade Intelligence Operating System** built for **Gemini 4 Sprints Pune (Dec 19, 2026)**.
+Zero-integration **Export Letter of Credit (UCP 600 / ISBP 821), Indian Customs (ICEGATE / RoDTEP / SOLAS VGM), Multi-Shipment Fleet Tracking & Live Port Intelligence OS** built for **Gemini 4 Sprints — Pune Edition (Dec 2026)**.
 
-## Why a 2-Layer Hybrid Architecture?
-
-Pure LLM wrappers hallucinate banking arithmetic, tolerance bounds, and calendar-day shipment cutoffs — or silently invent fake LC fields when given a non-trade PDF. ClearPort AI cleanly separates **multimodal perception & live web grounding** from **deterministic banking/customs math**:
-
-1. **Layer 1 — Multimodal Extraction & Live Search Grounding (`backend/config.py`, `backend/extractor.py`, `backend/trade_intel.py`):**
-   - Official `google-genai` Python SDK (**Interactions API**, `store=False` for zero banking-document retention), defaulting to **`gemini-4-neon`** with automatic exponential backoff + fallback (`gemini-4-hydrogen` → `gemini-3.5-flash-lite`) on transient HTTP `429`/`503` spikes.
-   - Strict **Non-Trade PDF Guard** (`HTTP 422`): uploading a resume, blank page, or unrelated PDF returns a clear friendly error instead of fabricated fields or a 500 traceback.
-   - Live **Google Search Grounding** (`tools=[{"type": "google_search"}]`) powers real-time maritime disruption intelligence and 8-digit ITC-HS market/tariff/RoDTEP lookups with HTTP(S)-validated source citations.
-2. **Layer 2 — Deterministic Verification & Cost Engine (`backend/verifier.py`, `backend/report_pdf.py`):**
-   - Pure Python, **zero LLM calls**, exact `Decimal` math across **20 atomic UCP 600, ISBP 821, Incoterms 2020, and Indian Customs rules** with `PASS` / `FAIL` / `SKIPPED` proof traces.
-   - Closed-loop inline **Fix & Re-Audit** (`POST /api/reaudit`) and executive **ReportLab A4 PDF Export** (`POST /api/audit/report-pdf`).
+- **Live Production App (Google Cloud Run · Mumbai):** https://clearport-dbsiezvekq-el.a.run.app
+- **License:** [Apache License 2.0](LICENSE)
 
 ---
 
-## 1-Minute Judge Walkthrough (Every View & Button Is Live)
+## Why a 2-Layer Hybrid Architecture?
 
-1. **Overview (`/` — 0:00–0:10):** Enterprise maritime landing with real port terminal photography, a live floating **Shipment Overview** card (`Nhava Sheva → Rotterdam`, 6-stage Port-to-Port progress bar, `$1,800` immediate savings identified), an interactive **Exporter (Seller) ↔ Importer (Buyer)** toggle across the entire app, 3-step onboarding, and live container cost-savings breakdown.
-2. **End-to-End Shipment Tracker (`/tracker` — 0:10–0:20):** Interactive **6-Stage Port-to-Port Lifecycle** (`Contract & LC` → `Docs Check` → `Origin Port` → `Ocean Transit` → `Rotterdam` → `Bank Release`), clickable stage detail panel, animated ocean corridor map, role-specific **Seller / Buyer Action Checklist**, and itemized **Cost-Savings Ledger**.
-3. **Document Audit & Closed-Loop Fix (`/workbench` — 0:20–0:38):**
-   - Upload 1–6 shipping PDFs or click **`Re-Scan 4 Sample PDFs Live`** (powered by `gemini-4-neon`; uploading a non-trade resume PDF triggers the friendly HTTP `422` guard).
-   - Inspect the **5 atomic discrepancies** across the **4 planted Pune traps** (`UCP-001` late shipment +2d, `UCP-005` omitted `Grade EN24, Heat Treated`, `UCP-006A` 140 kg gross weight mismatch, `IND-001` HS `8483.10.91` vs `8483.10.99`, `IND-002` missing RoDTEP declaration) alongside inline PDFs in **`Original PDFs`**.
-   - Open **`Fix & Re-Verify`** → click **`Auto-Fill Compliant Values`** → **`Re-Verify Shipment`** (`POST /api/reaudit`) to watch status flip live from **`Bank Rejection Risk`** to **`Bank-Ready`** (`0` issues, `$0.00` exposure).
-   - Click **`Download PDF Report`** (`POST /api/audit/report-pdf`) to download a formatted multi-page ReportLab A4 executive compliance report.
-4. **Live Ports, Routes & Demurrage (`/ports` — 0:38–0:48):** Slide **Delay Days** to calculate exact INR/USD port demurrage, container detention, and LC delay penalty live, then click **`Check Live Route Conditions`** (`POST /api/trade-intel/route`) for real Google Search Red Sea/Suez/port congestion alerts, backup routing, Delay Notice Email, and clickable citations.
-5. **Cost Savings Explorer, Marine Insurance & Incoterms (`/savings` — 0:42–0:50):** Filter **Browse Ways to Save Money on Every Shipment** playbooks (Bank & LC, Customs & RoDTEP, Ports & Freight, Insurance & Terms), click **`Ask AI to solve this`** to talk or chat with **ClearPort AI Trade Copilot** (`POST /api/copilot/chat` with voice input/readout + clickable in-app actions), adjust the **Incoterms 2020** 7-stage visual bar (`EXW`–`DDP`) and 110% marine cover live, and run **`Run Insurance & HS Check`** (`POST /api/trade-intel/advisory`).
-6. **Personal Workspace & Role Tailoring (`/workspace` + Sign In / Create Account — 0:50–0:56):** Guests explore the full demo freely, then sign in (or click **`Instant Demo Sign In`**) to unlock personal PDF uploads, persistent SQLite saved audits (`/api/workspace/audits`), and custom role/corridor/priority settings (`Exporter`, `Importer`, `CHA`, `Freight Forwarder`) at `$0` cost.
-7. **Developers & Architecture (`/developers`, `/rules`, `/documents`, `/api-console` — 0:56–1:00):** Discreet footer link for engineers & judges: click **`Try $149,625.01 (+0.01)`** in the 20-Rule Boundary Sandbox (`POST /api/verify-bundle`) to prove exact cent-level Python `Decimal` math (`UCP-004B` flips to `FAIL` at +$0.01), verify SHA-256 PDF digests, or invoke every REST endpoint live.
+Pure LLM wrappers hallucinate banking arithmetic, tolerance boundaries, and calendar-day shipment cutoffs — or fabricate fake Letter of Credit fields when handed a non-trade PDF. ClearPort AI strictly separates **multimodal perception & live web grounding** from **deterministic banking and customs verification**:
+
+1. **Layer 1 — Multimodal Extraction, Live Search Grounding & AI Copilot (`backend/config.py`, `backend/extractor.py`, `backend/trade_intel.py`, `backend/copilot.py`):**
+   - Official `google-genai` Python SDK (**Interactions API**, `store=False` for zero banking-document retention).
+   - Configured via `GEMINI_MODEL` (running **`gemini-4-neon`** in production with automatic exponential backoff + lower-cost tier fallback chain: **`gemini-4-hydrogen` → `gemini-3.5-flash-lite`** — self-hosters can swap to `gemini-4-hydrogen` via a single env var for lower per-audit cost with zero code changes).
+   - **Non-Trade PDF Guard (`HTTP 422`):** Uploading a resume, blank document, or unrelated PDF returns a clear friendly rejection instead of invented fields or a 500 traceback.
+   - **Live Google Search Grounding** (`tools=[{"type": "google_search"}]`) retrieves real-time port congestion, Red Sea / Suez Canal advisories, backup port options, and 8-digit ITC-HS market/tariff/RoDTEP rules with HTTP(S)-validated citations.
+2. **Layer 2 — Deterministic Verification & Cost Engine (`backend/verifier.py`, `backend/report_pdf.py`):**
+   - Pure Python, **zero LLM calls**, exact `Decimal` math across **22 atomic UCP 600, ISBP 821, IMO SOLAS VGM, Incoterms 2020, and Indian Customs rules** with `PASS` / `FAIL` / `SKIPPED` proof traces.
+   - Closed-loop inline **Fix & Re-Verify** (`POST /api/reaudit`) and executive **ReportLab A4 PDF Export** (`POST /api/audit/report-pdf`).
+
+---
+
+## 2-Minute Judge Walkthrough (Every View Is Live — No Login Wall)
+
+1. **Overview (`/`):** Maritime hero with live **Shipment Overview** card (`Nhava Sheva → Rotterdam`, `5 Active Fleet Shipments · $952,900`, `2 Needs Action`), clickable **7-Stage Factory-to-Bank Progress** bar, and an app-wide **Exporter / Importer / CHA / Forwarder / Banker** role selector.
+2. **Fleet & Track (`/tracker`):**
+   - Switch across 5 active multi-corridor shipments (`INNSA→NLRTM`, `INMUN→DEHAM`, `INNSA→AEDXB`, `INMUN→USNYC`, `INMAA→SGSIN`) on an interactive **3D Orbital Fleet Globe** (`three-scenes.js`, GPU idle-sleep via `IntersectionObserver`).
+   - Click any port pin (e.g., **`INNSA`**) to zoom smoothly into **real Esri Satellite imagery** (`tactical-map.js` — watermark-free Esri `World_Imagery` + dark Radar toggle, numbered terminal markers, AIS vessel tracks, and Direct Port Entry savings).
+   - Click any of the **7 stages** (e.g., **`2. Factory → Port`**) to expand operational checklists (ISPM-15, GST E-Way Bill, LUT RFD-11) and the live **SOLAS VGM 140 kg Weight Mismatch** alert card.
+3. **Document Audit & Closed-Loop Fix (`/workbench`):**
+   - Guests can immediately drag-and-drop **1–6 PDFs** (`POST /api/audit`, zero sign-in required) or click **`Re-Scan 4 Sample PDFs Live`**.
+   - Catches **5 atomic discrepancies** across the bundled 4-PDF Pune export packet (`$1,800` immediate exposure): `UCP-001` late B/L (+2 days), `UCP-005` missing `Grade EN24, Heat Treated`, `UCP-006A` 140 kg gross weight variance, `IND-001` HS `8483.10.91` vs `8483.10.99`, and `IND-002` missing RoDTEP clause.
+   - Open **`Fix & Re-Verify`** → **`Auto-Fill Compliant Values`** → **`Re-Verify Shipment`** (`POST /api/reaudit`) to flip status live from **`Bank Rejection Risk`** to **`Bank-Ready` (`22/22 checks passed`)**, copy the SWIFT MT707 / CHA amendment notice, or click **`Download PDF Report`**.
+4. **Ports & Delay Exposure (`/ports`):** Slide **Estimated Delay** to model exact INR/USD demurrage, detention, and LC delay exposure (`₹1,74,511` at 5 days), then click **`Check Live Route Conditions`** (`POST /api/trade-intel/route`) for real Google Search port disruption alerts and backup port routing.
+5. **Cost Savings & Insurance (`/savings`):** Filter actionable savings cards (`Bank & LC`, `Customs & RoDTEP`, `Ports & Freight`, `Insurance & Terms`), inspect the interactive **Incoterms 2020** 7-stage risk bar (`EXW`–`DDP`) + 110% CIF cover calculator, and run **`Run Insurance & HS Check`** (`POST /api/trade-intel/advisory`).
+6. **Personal Workspace & Multimodal AI Copilot (`/workspace` + `Ask ClearPort AI`):** Sign in (or click **`Instant Demo Sign In`**) for persistent SQLite saved audits, role tailoring, DPDP JSON export / account deletion, and a floating **ClearPort AI Copilot** with direct PDF/image upload, voice input, and optional live web search.
+7. **Developers & Architecture (`/developers`, `/rules`, `/documents`, `/api-console`):** Test cent-level `Decimal` precision (`+$0.01` over LC tolerance), inspect SHA-256 PDF digests, or test every REST endpoint directly.
 
 ---
 
@@ -37,25 +45,30 @@ Pure LLM wrappers hallucinate banking arithmetic, tolerance bounds, and calendar
 ```text
 clearport-ai/
 ├── backend/
-│   ├── auth.py          # $0 SQLite auth (scrypt + SHA-256 sessions), profiles & saved workspace audits
-│   ├── copilot.py       # Live Gemini 4 AI Trade Copilot + optional Google Search & action allowlist
-│   ├── config.py        # Centralized .env config, fallback chain, secret-safe INFO logging, 429/503 retry
-│   ├── schemas.py       # Strict Pydantic v2 DTOs & HTTP(S) citation validators
-│   ├── extractor.py     # Layer 1 Gemini 4 multimodal extraction + HTTP 422 Non-Trade PDF Guard
-│   ├── verifier.py      # Layer 2 20-rule deterministic UCP 600 / ISBP 821 / ICEGATE engine
+│   ├── auth.py          # Zero-cost SQLite auth (scrypt + SHA-256 sessions), profiles & saved audits
+│   ├── config.py        # Centralized .env config, model fallback chain, secret-safe INFO logging, 429/503 retry
+│   ├── copilot.py       # Multimodal Gemini 4 AI Trade Copilot + PDF upload + optional Google Search
+│   ├── extractor.py     # Layer 1 Gemini 4 multimodal PDF extraction + HTTP 422 Non-Trade PDF Guard
+│   ├── fleet.py         # Multi-shipment Fleet OS persistence & stage readiness computation
+│   ├── main.py          # Stateless FastAPI application & SPA History API routes
 │   ├── report_pdf.py    # In-memory ReportLab A4 executive compliance report generator
+│   ├── schemas.py       # Strict Pydantic v2 DTOs & HTTP(S) citation validators
 │   ├── trade_intel.py   # Live Google Search route/HS intel + deterministic demurrage & Incoterms math
-│   └── main.py          # Stateless FastAPI application & SPA shell routes
+│   └── verifier.py      # Layer 2 22-rule deterministic UCP 600 / ISBP 821 / ICEGATE / SOLAS engine
 ├── frontend/
-│   ├── index.html       # Enterprise top-navbar shell, Seller/Buyer toggle, native <dialog> palette & drawer
-│   ├── styles.css       # Ocean Navy / Maritime Blue / Cool Mist design tokens & 60fps CSS motion
-│   ├── app.js           # Modular History API router across Overview, Tracker, Audit, Ports, Savings & Dev Hub
-│   └── assets/          # Real maritime photography (port-terminal, cargo-vessel, port-control)
+│   ├── index.html       # Top-navbar SPA shell, role selector, auth & Copilot dialogs
+│   ├── styles.css       # Ocean Navy / Maritime Blue / Cool Mist tokens & 60fps CSS motion
+│   ├── app.js           # History API router across Overview, Tracker, Audit, Ports, Savings, Workspace & Dev Hub
+│   ├── corridors.js     # Real GPS highway polylines, 8 global port zones & 2 chokepoints
+│   ├── three-scenes.js  # Interactive 3D Orbital Fleet Globe with GPU idle-sleep
+│   ├── tactical-map.js  # Lazy Canvas2D Esri Satellite & Dark Radar operations map (zero API key, zero watermark)
+│   └── assets/          # Optimized maritime hero photography (port-terminal, cargo-vessel)
 ├── sample_data/
-│   └── generate_samples.py  # Generates 4 realistic Pune -> Rotterdam export PDFs with 4 planted traps
+│   └── generate_samples.py  # Generates 4 Pune -> Rotterdam export PDFs with 4 realistic planted traps
 ├── tests/
-│   └── test_verifier.py # 23 deterministic, auth/IDOR, copilot, security, PDF, fallback & API integration tests
+│   └── test_verifier.py # 29 deterministic, auth/IDOR, fleet, copilot, PDF, fallback & regression tests
 ├── DESIGN.md
+├── LICENSE              # Apache License 2.0
 ├── SPEC.md
 ├── Dockerfile
 ├── deploy.ps1
@@ -71,23 +84,27 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 Copy-Item .env.example .env
-# Edit .env and set GEMINI_API_KEY=<your_key> (GEMINI_MODEL defaults to gemini-4-neon)
+# Edit .env and set GEMINI_API_KEY=<your_key>
+# Optional cost tuning: set GEMINI_MODEL=gemini-4-hydrogen (default: gemini-4-neon)
 
 # Generate the 4 sample Pune export PDFs
 python sample_data/generate_samples.py
 
-# Run unit, security, PDF, fallback, and API test suite
+# Run full test suite (29 tests)
 pytest -v
 
-# Start local Maritime Compliance OS at http://127.0.0.1:8080
+# Start local server at http://127.0.0.1:8080
 uvicorn backend.main:app --host 127.0.0.1 --port 8080
 ```
 
-## One-Command Cloud Run Deployment (Once GCP Credits Activate)
+## One-Command Google Cloud Run Deployment
 
-No local Docker build required — `deploy.ps1` offloads container builds to Cloud Build and injects `GEMINI_API_KEY` at deploy time via Cloud Run env vars (never baked into the image):
+No local Docker build required — `deploy.ps1` offloads image builds to GCP Cloud Build, injects `GEMINI_API_KEY` via an ephemeral `--env-vars-file` deleted immediately after deploy, and enforces `--min-instances 0 --max-instances 1` (`$0.00/hr` idle):
 
 ```powershell
-$env:GEMINI_API_KEY = (Get-Content .env | Where-Object { $_ -like 'GEMINI_API_KEY=*' }) -replace '^GEMINI_API_KEY=', ''
-.\deploy.ps1 -ProjectId "<your-gcp-project-id>"
+.\deploy.ps1 -ProjectId "<your-gcp-project-id>" -ServiceName "clearport"
 ```
+
+## License
+
+Copyright 2026 Pushkar Kumar. Licensed under the [Apache License, Version 2.0](LICENSE).
