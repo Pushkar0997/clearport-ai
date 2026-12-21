@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -171,7 +172,8 @@ app = FastAPI(
     version="1.0.0",
 )
 
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+if not os.getenv("VERCEL"):
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_cors_origins(),

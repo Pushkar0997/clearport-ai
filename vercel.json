@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "fluid": true,
+  "buildCommand": "mkdir -p public && cp -r frontend/. public/",
   "functions": {
     "api/index.py": {
       "maxDuration": 60,

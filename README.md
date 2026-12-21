@@ -4,7 +4,8 @@
 
 ClearPort AI is a zero-integration **Export Document Audit, Indian Customs, Fleet Tracking & Live Port Intelligence platform** built for **Gemini 4 Sprints — Pune Edition (Dec 2026)**.
 
-- **Live Production App (Google Cloud Run · Mumbai):** https://clearport-dbsiezvekq-el.a.run.app
+- **Live Production App (Permanent · Vercel):** https://clearport-trade.vercel.app
+- **Hackathon Cloud Run Mirror (Mumbai):** https://clearport-dbsiezvekq-el.a.run.app
 - **Demo Video (1:57 HD, YouTube):** https://youtu.be/rs3K2dbnUtA
 - **License:** [Apache License 2.0](LICENSE)
 
