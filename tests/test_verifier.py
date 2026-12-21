@@ -1425,10 +1425,15 @@ def test_vercel_serverless_entrypoint_db_fallback_and_og_asset(
     assert resolved == Path(tempfile.gettempdir()) / "clearport.db"
 
     vercel_cfg = json.loads((Path(__file__).resolve().parent.parent / "vercel.json").read_text(encoding="utf-8"))
-    assert vercel_cfg["outputDirectory"] == "frontend"
-    assert vercel_cfg["functions"]["api/index.py"]["includeFiles"] == "sample_data/**"
-    rewrite_sources = {r["source"] for r in vercel_cfg["rewrites"]}
-    assert {"/health", "/sample-pdfs/(.*)", "/api/(.*)", "/(.*)"}.issubset(rewrite_sources)
+    assert vercel_cfg["fluid"] is True
+    assert vercel_cfg["functions"]["api/index.py"]["maxDuration"] >= 60
+    assert "sample_data" in vercel_cfg["functions"]["api/index.py"]["includeFiles"]
+    assert "frontend" in vercel_cfg["functions"]["api/index.py"]["includeFiles"]
+
+    pyproject_text = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+    assert "fastapi" in pyproject_text
+    assert "google-genai" in pyproject_text
+    assert "reportlab" in pyproject_text
 
     client = TestClient(app)
     og_resp = client.get("/assets/og-cover.jpg")
