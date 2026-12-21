@@ -1407,6 +1407,36 @@ def test_tactical_satellite_map_static_serving_and_cache_headers() -> None:
     assert "cartocdn.com" not in tactical_js
 
 
+def test_vercel_serverless_entrypoint_db_fallback_and_og_asset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Vercel ASGI entrypoint, /tmp SQLite routing under VERCEL=1, vercel.json & OG card."""
+    import json
+    import tempfile
+
+    import api.index as vercel_entry
+    import backend.auth as auth_mod
+
+    assert vercel_entry.app is app
+
+    monkeypatch.delenv("CLEARPORT_DB_PATH", raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    resolved = auth_mod.get_db_path()
+    assert resolved == Path(tempfile.gettempdir()) / "clearport.db"
+
+    vercel_cfg = json.loads((Path(__file__).resolve().parent.parent / "vercel.json").read_text(encoding="utf-8"))
+    assert vercel_cfg["outputDirectory"] == "frontend"
+    assert vercel_cfg["functions"]["api/index.py"]["includeFiles"] == "sample_data/**"
+    rewrite_sources = {r["source"] for r in vercel_cfg["rewrites"]}
+    assert {"/health", "/sample-pdfs/(.*)", "/api/(.*)", "/(.*)"}.issubset(rewrite_sources)
+
+    client = TestClient(app)
+    og_resp = client.get("/assets/og-cover.jpg")
+    assert og_resp.status_code == 200
+    assert og_resp.headers["content-type"].startswith("image/jpeg")
+    assert len(og_resp.content) > 10_000
+
+
 
 
 

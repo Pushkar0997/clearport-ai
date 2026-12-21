@@ -82,12 +82,17 @@ def _iso_utc(dt: Optional[datetime] = None) -> str:
 
 
 def get_db_path() -> Path:
-    """Resolve the SQLite file path from CLEARPORT_DB_PATH, falling back to /tmp if read-only."""
+    """Resolve the SQLite file path from CLEARPORT_DB_PATH, using /tmp on read-only serverless hosts."""
     configured = os.getenv("CLEARPORT_DB_PATH", "").strip()
     if configured:
         target = Path(configured)
         target.parent.mkdir(parents=True, exist_ok=True)
         return target
+
+    if os.getenv("VERCEL"):
+        fallback = Path(tempfile.gettempdir()) / "clearport.db"
+        fallback.parent.mkdir(parents=True, exist_ok=True)
+        return fallback
 
     preferred = BASE_DIR / "data" / "clearport.db"
     try:

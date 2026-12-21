@@ -142,6 +142,7 @@ SAMPLE_REFERENCE_AUDIT_DATE = date(2026, 12, 18)
 ALLOWED_STATIC_ASSETS = {
     "port-terminal.jpg": "image/jpeg",
     "cargo-vessel.jpg": "image/jpeg",
+    "og-cover.jpg": "image/jpeg",
 }
 ALLOWED_ROOT_STATIC = {
     "styles.css": "text/css; charset=utf-8",
