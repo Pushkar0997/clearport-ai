@@ -1442,6 +1442,126 @@ def test_vercel_serverless_entrypoint_db_fallback_and_og_asset(
     assert len(og_resp.content) > 10_000
 
 
+def test_ai_rate_limit_circuit_breaker_and_intel_ttl_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify per-IP burst cap, global daily cap, TTL intel caching, and unlimited deterministic routes."""
+    import backend.main as main_mod
+    from backend.rate_limit import reset_ai_protection_state
+    from backend.schemas import CopilotChatResponse, DemurrageCostBreakdown, RouteIntelResponse
+
+    reset_ai_protection_state()
+    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key-for-rate-limit")
+    monkeypatch.setenv("AI_RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("AI_RATE_LIMIT_PER_IP_10M", "2")
+    monkeypatch.setenv("AI_RATE_LIMIT_PER_IP_DAY", "3")
+    monkeypatch.setenv("AI_RATE_LIMIT_GLOBAL_DAY", "3")
+    monkeypatch.setenv("AI_CACHE_TTL_SECONDS", "600")
+
+    copilot_calls = {"count": 0}
+    route_calls = {"count": 0}
+
+    def fake_copilot(_payload, _attachments=None):
+        copilot_calls["count"] += 1
+        return CopilotChatResponse(
+            reply="Stubbed copilot reply.",
+            model_used="gemini-4-helium",
+            used_live_search=False,
+            processing_ms=5,
+        )
+
+    def fake_route(req):
+        route_calls["count"] += 1
+        return RouteIntelResponse(
+            origin_port=req.origin_port,
+            destination_port=req.destination_port,
+            cargo_type=req.cargo_type,
+            overall_risk_level="MODERATE",
+            risk_score=42,
+            executive_summary="Stubbed corridor summary.",
+            disruption_alerts=[],
+            backup_routing_strategy=["Via Mundra / Cape of Good Hope."],
+            demurrage_breakdown=DemurrageCostBreakdown(
+                delay_days=req.delay_days,
+                daily_demurrage_inr=req.daily_demurrage_inr,
+                daily_detention_inr=req.daily_detention_inr,
+                demurrage_total_inr=Decimal("25500.00"),
+                detention_total_inr=Decimal("12600.00"),
+                lc_delay_penalty_inr=Decimal("0.00"),
+                total_delay_cost_inr=Decimal("38100.00"),
+                total_delay_cost_usd_est=Decimal("440.46"),
+                fx_rate_inr_per_usd=Decimal("86.50"),
+            ),
+            delay_notice_email="Subject: Delay Notice",
+            sources=[],
+            model_used="gemini-4-helium",
+            grounded_live=True,
+            generated_at_utc="2026-12-21T09:00:00Z",
+            processing_ms=5,
+            disclaimer="Pre-flight estimate only.",
+        )
+
+    monkeypatch.setattr(main_mod, "run_copilot_chat", fake_copilot)
+    monkeypatch.setattr(main_mod, "generate_route_intelligence", fake_route)
+
+    client = TestClient(app)
+
+    # /health exposes active rate-limit configuration
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["ai_rate_limit"]["per_ip_10m"] == 2
+    assert health.json()["ai_rate_limit"]["global_day"] == 3
+
+    # Identical trade-intel calls from IP 1 only invoke Gemini once (2nd call hits TTL cache)
+    route_body = {
+        "origin_port": "INNSA - JNPT Mumbai",
+        "destination_port": "NLRTM - Rotterdam",
+        "cargo_type": "CNC Machined Shafts",
+        "delay_days": 3,
+    }
+    r1 = client.post("/api/trade-intel/route", json=route_body, headers={"x-forwarded-for": "198.51.100.10"})
+    r2 = client.post("/api/trade-intel/route", json=route_body, headers={"x-forwarded-for": "198.51.100.10"})
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert route_calls["count"] == 1
+
+    # 2nd live AI call from IP 1 succeeds (total 2/2 in 10m), 3rd returns HTTP 429 + Retry-After
+    c1 = client.post(
+        "/api/copilot/chat",
+        json={"message": "Check LC expiry"},
+        headers={"x-forwarded-for": "198.51.100.10"},
+    )
+    c2 = client.post(
+        "/api/copilot/chat",
+        json={"message": "Check weight mismatch"},
+        headers={"x-forwarded-for": "198.51.100.10"},
+    )
+    assert c1.status_code == 200
+    assert c2.status_code == 429
+    assert int(c2.headers.get("retry-after", "0")) >= 15
+    assert "unlimited" in c2.json()["detail"].lower()
+
+    # IP 2 uses the 3rd and final global daily slot; IP 3 is blocked by global circuit breaker
+    ip2 = client.post(
+        "/api/copilot/chat",
+        json={"message": "Hello from IP 2"},
+        headers={"x-forwarded-for": "198.51.100.20"},
+    )
+    assert ip2.status_code == 200
+    ip3 = client.post(
+        "/api/copilot/chat",
+        json={"message": "Hello from IP 3"},
+        headers={"x-forwarded-for": "198.51.100.30"},
+    )
+    assert ip3.status_code == 429
+    assert "daily live-ai demo budget" in ip3.json()["detail"].lower()
+
+    # Deterministic endpoints remain 100% unlimited even when global AI budget is exhausted
+    assert client.get("/api/sample-packet", headers={"x-forwarded-for": "198.51.100.10"}).status_code == 200
+    assert client.get("/api/rules", headers={"x-forwarded-for": "198.51.100.10"}).status_code == 200
+    reset_ai_protection_state()
+
+
+
 
 
 

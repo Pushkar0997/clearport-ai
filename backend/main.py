@@ -95,6 +95,12 @@ from backend.fleet import (
     list_fleet_shipments,
     update_fleet_shipment,
 )
+from backend.rate_limit import (
+    enforce_ai_rate_limit,
+    get_ai_rate_limit_config,
+    get_cached_intel,
+    set_cached_intel,
+)
 from backend.report_pdf import generate_audit_report_pdf, safe_pdf_download_name
 from backend.schemas import (
     AuditReport,
@@ -456,6 +462,7 @@ async def health_check() -> dict[str, object]:
         "mock_fallback_enabled": is_mock_fallback_enabled(),
         "max_pdf_size_mb": MAX_PDF_SIZE_MB,
         "max_files_per_audit": MAX_FILES_PER_AUDIT,
+        "ai_rate_limit": get_ai_rate_limit_config(),
     }
 
 
@@ -480,6 +487,7 @@ async def download_sample_pdf(filename: str) -> FileResponse:
 
 @app.get("/api/sample-packet", response_model=SamplePacketResponse)
 async def run_sample_packet(
+    request: Request,
     scenario: Literal["trapped", "clean"] = Query(
         default="trapped",
         description="Use 'trapped' for the 4-trap Pune export packet or 'clean' for a 0-discrepancy reference.",
@@ -532,6 +540,7 @@ async def run_sample_packet(
                 status_code=503,
                 detail="live_gemini=true requested, but GEMINI_API_KEY is not configured.",
             )
+        enforce_ai_rate_limit(request, "sample_packet_live")
         loaded_pdfs = [(name, (SAMPLE_DATA_DIR / name).read_bytes()) for name in SAMPLE_PDF_FILES]
         try:
             bundle, extraction_mode, model_used = await asyncio.to_thread(
@@ -666,7 +675,7 @@ async def export_audit_report_pdf(report: AuditReport) -> Response:
 
 
 @app.post("/api/trade-intel/route", response_model=RouteIntelResponse)
-async def trade_intel_route(payload: RouteIntelRequest) -> RouteIntelResponse:
+async def trade_intel_route(payload: RouteIntelRequest, request: Request) -> RouteIntelResponse:
     """Live Google Search-grounded route disruption intelligence + deterministic demurrage calculator."""
     log_function_call(
         logger,
@@ -675,17 +684,24 @@ async def trade_intel_route(payload: RouteIntelRequest) -> RouteIntelResponse:
         destination_port=payload.destination_port,
         delay_days=payload.delay_days,
     )
+    cache_payload = payload.model_dump(mode="json")
+    cached = get_cached_intel("route", cache_payload)
+    if cached is not None:
+        return cached
+    enforce_ai_rate_limit(request, "trade_intel_route")
     try:
-        return await asyncio.to_thread(generate_route_intelligence, payload)
+        result = await asyncio.to_thread(generate_route_intelligence, payload)
     except GeminiTransientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except TradeIntelError as exc:
         status_code = 503 if "GEMINI_API_KEY is not configured" in str(exc) else 502
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    set_cached_intel("route", cache_payload, result)
+    return result
 
 
 @app.post("/api/trade-intel/advisory", response_model=TradeAdvisoryResponse)
-async def trade_intel_advisory(payload: TradeAdvisoryRequest) -> TradeAdvisoryResponse:
+async def trade_intel_advisory(payload: TradeAdvisoryRequest, request: Request) -> TradeAdvisoryResponse:
     """Deterministic Incoterms 2020 & marine insurance + live Google Search HS market advisor."""
     log_function_call(
         logger,
@@ -695,13 +711,20 @@ async def trade_intel_advisory(payload: TradeAdvisoryRequest) -> TradeAdvisoryRe
         origin_port=payload.origin_port,
         destination_port=payload.destination_port,
     )
+    cache_payload = payload.model_dump(mode="json")
+    cached = get_cached_intel("advisory", cache_payload)
+    if cached is not None:
+        return cached
+    enforce_ai_rate_limit(request, "trade_intel_advisory")
     try:
-        return await asyncio.to_thread(generate_trade_advisory, payload)
+        result = await asyncio.to_thread(generate_trade_advisory, payload)
     except GeminiTransientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except TradeIntelError as exc:
         status_code = 503 if "GEMINI_API_KEY is not configured" in str(exc) else 502
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    set_cached_intel("advisory", cache_payload, result)
+    return result
 
 
 @app.post("/api/audit", response_model=AuditReport)
@@ -718,6 +741,7 @@ async def audit_uploaded_pdfs(
         file_count=len(pdf_payloads),
         filenames=[name for name, _ in pdf_payloads],
     )
+    enforce_ai_rate_limit(request, "audit_pdf")
 
     try:
         bundle, extraction_mode, model_used = await asyncio.to_thread(
@@ -1006,8 +1030,9 @@ async def fleet_delete_shipment(shipment_id: str, request: Request) -> Response:
 
 
 @app.post("/api/copilot/chat", response_model=CopilotChatResponse)
-async def copilot_chat(payload: CopilotChatRequest) -> CopilotChatResponse:
+async def copilot_chat(payload: CopilotChatRequest, request: Request) -> CopilotChatResponse:
     """Conversational Gemini 4 Trade Copilot grounded in active shipment context + optional search."""
+    enforce_ai_rate_limit(request, "copilot_chat")
     try:
         return await asyncio.to_thread(run_copilot_chat, payload)
     except GeminiTransientError as exc:
@@ -1018,6 +1043,7 @@ async def copilot_chat(payload: CopilotChatRequest) -> CopilotChatResponse:
 
 @app.post("/api/copilot/chat-upload", response_model=CopilotChatResponse)
 async def copilot_chat_with_upload(
+    request: Request,
     files: list[UploadFile] = File(...),
     message: str = Form(default=""),
     payload_json: str = Form(default="{}"),
@@ -1045,6 +1071,7 @@ async def copilot_chat_with_upload(
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors(include_context=False)) from exc
 
+    enforce_ai_rate_limit(request, "copilot_chat_upload")
     try:
         return await asyncio.to_thread(run_copilot_chat, payload, attachments)
     except CopilotUploadValidationError as exc:
